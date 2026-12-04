@@ -1297,9 +1297,11 @@ app.post("/api/campaigns", requireAuth, requireRole("supervisor", "admin"), uplo
         return;
     }
 
+    const originalName = path.basename(request.file.originalname).slice(0, 180);
     const campaign = {
         id: randomUUID(),
-        originalName: path.basename(request.file.originalname).slice(0, 180),
+        name: originalName.slice(0, 120),
+        originalName,
         uploadedBy: request.auth.user.username,
         uploadedAt: new Date().toISOString(),
         clientCount: parsedCampaign.clients.length,
@@ -1323,6 +1325,7 @@ app.post("/api/campaigns", requireAuth, requireRole("supervisor", "admin"), uplo
         success: true,
         campaign: {
             id: campaign.id,
+            name: campaign.name,
             originalName: campaign.originalName,
             uploadedBy: campaign.uploadedBy,
             uploadedAt: campaign.uploadedAt,
@@ -1348,6 +1351,7 @@ app.get("/api/campaigns/active", requireAuth, requireRole("operador"), (request,
         success: true,
         campaign: {
             id: campaign.id,
+            name: campaign.name,
             originalName: campaign.originalName,
             uploadedAt: campaign.uploadedAt,
             clients: campaign.clients.map(client => {

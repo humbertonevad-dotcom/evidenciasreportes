@@ -63,6 +63,7 @@ Los directorios y archivos de datos se crean al usarse. Los reportes diarios se 
 
 - Chat general y privado con historial disponible después de reiniciar el servidor.
 - Notificaciones guardadas por usuario, con contador de no leídas y sincronización en tiempo real.
+- El administrador puede filtrar cuentas de operador, cambiarles el nombre o restablecer su contraseña, y eliminar cuentas. Las contraseñas se guardan como hashes y no se pueden consultar; los cambios de nombre actualizan las referencias históricas y las sesiones se cierran. Al eliminar una cuenta se conservan sus reportes e historial.
 - Reportes diarios guardados con la identidad de la sesión autenticada, descargables como `.txt` y compilables en Excel.
 - Descarga de cada archivo cargado por operador y descarga consolidada de los reportes diarios en un único `.txt`; cada rol solo puede descargar los registros permitidos.
 - Supervisores y administradores pueden eliminar reportes diarios, archivos cargados e incidencias individualmente. Al eliminar un registro ya archivado, su copia y los archivos asociados se conservan en el histórico permanente.

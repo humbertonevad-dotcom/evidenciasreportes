@@ -80,6 +80,71 @@ function saveUsers(users) {
     saveJsonFile(usersFilePath, users);
 }
 
+function saveJsonTransaction(entries) {
+    const backups = entries.map(({ filePath }) => ({
+        filePath,
+        exists: fs.existsSync(filePath),
+        contents: fs.existsSync(filePath) ? fs.readFileSync(filePath) : null
+    }));
+    try {
+        for (const entry of entries) saveJsonFile(entry.filePath, entry.value);
+    } catch (error) {
+        for (const backup of backups.reverse()) {
+            try {
+                if (backup.exists) {
+                    fs.writeFileSync(backup.filePath, backup.contents, { mode: 0o600 });
+                } else {
+                    fs.unlinkSync(backup.filePath);
+                }
+            } catch (restoreError) {
+                if (backup.exists || restoreError.code !== "ENOENT") {
+                    console.error(`No se pudo restaurar ${path.basename(backup.filePath)}:`, restoreError.message);
+                }
+            }
+        }
+        throw error;
+    }
+}
+
+function renameUsernameFields(records, fields, currentUsername, newUsername) {
+    const updatedRecords = records.map(record => {
+        let updatedRecord = null;
+        for (const field of fields) {
+            if (typeof record[field] === "string" &&
+                normalizeUsername(record[field]) === normalizeUsername(currentUsername)) {
+                if (!updatedRecord) updatedRecord = { ...record };
+                updatedRecord[field] = newUsername;
+            }
+        }
+        return updatedRecord || record;
+    });
+    return {
+        records: updatedRecords,
+        changed: updatedRecords.some((record, index) => record !== records[index])
+    };
+}
+
+function renameNotificationUserReferences(currentUsername, newUsername) {
+    const updatedNotifications = notifications.map(notification => {
+        let updatedNotification = null;
+        if (normalizeUsername(notification.recipient) === normalizeUsername(currentUsername)) {
+            updatedNotification = { ...notification, recipient: newUsername };
+        }
+        if (notification.action &&
+            normalizeUsername(notification.action.target) === normalizeUsername(currentUsername)) {
+            updatedNotification = {
+                ...(updatedNotification || notification),
+                action: { ...notification.action, target: newUsername }
+            };
+        }
+        return updatedNotification || notification;
+    });
+    return {
+        records: updatedNotifications,
+        changed: updatedNotifications.some((record, index) => record !== notifications[index])
+    };
+}
+
 function loadUsers() {
     if (fs.existsSync(usersFilePath)) {
         const storedUsers = readJsonFile(usersFilePath, []);
@@ -729,6 +794,21 @@ function removeSocketUser(socket) {
     publishOnlineUsers();
 }
 
+function invalidateUserSessions(username) {
+    const usernameKey = normalizeUsername(username);
+    const tokens = new Set();
+    for (const [token, session] of sessions) {
+        if (session.usernameKey !== usernameKey) continue;
+        sessions.delete(token);
+        tokens.add(token);
+    }
+    for (const socket of io.sockets.sockets.values()) {
+        if (!tokens.has(socket.data.sessionToken)) continue;
+        removeSocketUser(socket);
+        socket.disconnect(true);
+    }
+}
+
 function isLoginBlocked(key) {
     const entry = loginFailures.get(key);
     if (!entry) return false;
@@ -889,6 +969,148 @@ app.post("/api/users", requireAuth, requireRole("admin"), (request, response) =>
     saveUsers(updatedUsers);
     users = updatedUsers;
     response.status(201).json({ success: true, user: publicUser(user) });
+});
+
+app.get("/api/users", requireAuth, requireRole("admin"), (request, response) => {
+    response.json({
+        success: true,
+        users: users.filter(user => user.role === "operador").map(publicUser)
+    });
+});
+
+app.patch("/api/users/:username", requireAuth, requireRole("admin"), (request, response, next) => {
+    const currentUsername = typeof request.params.username === "string"
+        ? request.params.username.trim().normalize("NFKC")
+        : "";
+    const userIndex = users.findIndex(user =>
+        user.role === "operador" &&
+        normalizeUsername(user.username) === normalizeUsername(currentUsername)
+    );
+    if (userIndex === -1) {
+        response.status(404).json({ success: false, message: "No se encontró el operador solicitado." });
+        return;
+    }
+
+    const currentUser = users[userIndex];
+    const submittedUsername = typeof request.body?.username === "string"
+        ? request.body.username.trim().normalize("NFKC")
+        : "";
+    const username = submittedUsername || currentUser.username;
+    const submittedPassword = request.body?.password;
+    const hasPassword = typeof submittedPassword === "string" && submittedPassword.length > 0;
+    if (!submittedUsername && !hasPassword) {
+        response.status(400).json({ success: false, message: "Indica un nombre nuevo o una contraseña nueva." });
+        return;
+    }
+    if (!username || username.length > 80 || /[\u0000-\u001f\u007f]/.test(username) ||
+        (submittedPassword != null && typeof submittedPassword !== "string") ||
+        (hasPassword && (submittedPassword.length < 8 || submittedPassword.length > 128))) {
+        response.status(400).json({
+            success: false,
+            message: "Indica un nombre válido y, si vas a cambiarla, una contraseña de 8 a 128 caracteres."
+        });
+        return;
+    }
+    if (users.some((user, index) =>
+        index !== userIndex && normalizeUsername(user.username) === normalizeUsername(username)
+    )) {
+        response.status(409).json({ success: false, message: "Ya existe una cuenta con ese nombre." });
+        return;
+    }
+
+    const updatedUser = { ...currentUser, username };
+    if (hasPassword) {
+        updatedUser.salt = randomBytes(16).toString("hex");
+        updatedUser.passwordHash = hashPassword(submittedPassword, updatedUser.salt);
+    }
+    const updatedUsers = users.map((user, index) => index === userIndex ? updatedUser : user);
+    const entries = [{ filePath: usersFilePath, value: updatedUsers }];
+    const referenceUpdates = [];
+
+    if (username !== currentUser.username) {
+        const changes = [
+            {
+                filePath: reportsFilePath,
+                result: renameUsernameFields(reports, ["operator"], currentUser.username, username),
+                commit: records => { reports = records; }
+            },
+            {
+                filePath: dailyReportsFilePath,
+                result: renameUsernameFields(dailyReports, ["operator"], currentUser.username, username),
+                commit: records => { dailyReports = records; }
+            },
+            {
+                filePath: incidencesFilePath,
+                result: renameUsernameFields(incidences, ["operator"], currentUser.username, username),
+                commit: records => { incidences = records; }
+            },
+            {
+                filePath: permanentHistoryFilePath,
+                result: renameUsernameFields(permanentHistory, ["operator"], currentUser.username, username),
+                commit: records => { permanentHistory = records; }
+            },
+            {
+                filePath: campaignsFilePath,
+                result: renameUsernameFields(campaigns, ["targetOperator", "uploadedBy"], currentUser.username, username),
+                commit: records => { campaigns = records; }
+            },
+            {
+                filePath: phoneStatusesFilePath,
+                result: renameUsernameFields(phoneStatuses, ["operator"], currentUser.username, username),
+                commit: records => { phoneStatuses = records; }
+            },
+            {
+                filePath: messagesFilePath,
+                result: renameUsernameFields(messages, ["sender", "target"], currentUser.username, username),
+                commit: records => { messages = records; }
+            },
+            {
+                filePath: notificationsFilePath,
+                result: renameNotificationUserReferences(currentUser.username, username),
+                commit: records => { notifications = records; }
+            }
+        ];
+        for (const change of changes) {
+            if (!change.result.changed) continue;
+            entries.push({ filePath: change.filePath, value: change.result.records });
+            referenceUpdates.push(change);
+        }
+    }
+
+    try {
+        saveJsonTransaction(entries);
+    } catch (error) {
+        next(error);
+        return;
+    }
+    users = updatedUsers;
+    for (const change of referenceUpdates) change.commit(change.result.records);
+    invalidateUserSessions(currentUser.username);
+    response.json({ success: true, user: publicUser(updatedUser) });
+});
+
+app.delete("/api/users/:username", requireAuth, requireRole("admin"), (request, response, next) => {
+    const username = typeof request.params.username === "string"
+        ? request.params.username.trim().normalize("NFKC")
+        : "";
+    const user = users.find(item =>
+        item.role === "operador" && normalizeUsername(item.username) === normalizeUsername(username)
+    );
+    if (!user) {
+        response.status(404).json({ success: false, message: "No se encontró el operador solicitado." });
+        return;
+    }
+
+    const updatedUsers = users.filter(item => item !== user);
+    try {
+        saveUsers(updatedUsers);
+    } catch (error) {
+        next(error);
+        return;
+    }
+    users = updatedUsers;
+    invalidateUserSessions(user.username);
+    response.json({ success: true, user: publicUser(user) });
 });
 
 // # AQUI SE GUARDAN LOS REPORTES DIARIOS DE LOS OPERADORES

@@ -257,6 +257,7 @@
             campaignFile: null,
             campaignOperators: [],
             managedCampaigns: [],
+            managedOperators: [],
             activeCampaign: null,
             activeCategory: "cobranza",
             activeChat: { type: "general", target: "" },
@@ -986,6 +987,17 @@
                             </form>
                         </section>
                         <section class="card-panel">
+                            <h2 class="card-title">🧑‍💼 Administrar operadores</h2>
+                            <p class="muted">Busca cuentas, cambia el nombre o restablece la contraseña. Las contraseñas actuales no se pueden consultar; deja el campo nuevo vacío para conservarla.</p>
+                            <div class="form-row" style="margin-bottom:12px">
+                                <input class="form-control grow" id="operatorAccountFilter" type="search" maxlength="80" placeholder="Filtrar operadores por nombre" aria-label="Filtrar operadores por nombre">
+                            </div>
+                            <div class="data-table-wrap"><table class="data-table">
+                                <thead><tr><th>Operador</th><th>Nuevo nombre</th><th>Nueva contraseña</th><th>Acciones</th></tr></thead>
+                                <tbody id="managedOperatorsTableBody">${renderManagedOperatorRows()}</tbody>
+                            </table></div>
+                        </section>
+                        <section class="card-panel">
                             <h2 class="card-title">📢 Comunicado de directiva</h2>
                             <form data-form="admin-announcement">
                                 <input class="form-control" id="adminMsgTitulo" maxlength="120" style="width:100%;margin-bottom:9px" placeholder="Título del comunicado" required>
@@ -997,6 +1009,30 @@
                     ${renderChatSidebar()}
                 </div>
             `;
+        }
+
+        function renderManagedOperatorRows() {
+            const filter = document.getElementById("operatorAccountFilter")?.value.trim() || "";
+            const operators = appState.managedOperators.filter(operator =>
+                normalizeOperatorName(operator.username).includes(normalizeOperatorName(filter))
+            );
+            if (!operators.length) {
+                const message = appState.managedOperators.length
+                    ? "No hay operadores que coincidan con el filtro."
+                    : "No hay cuentas de operador.";
+                return `<tr><td colspan="4">${message}</td></tr>`;
+            }
+            return operators.map(operator => `
+                <tr>
+                    <td><b>${escapeHtml(operator.username)}</b></td>
+                    <td><input class="form-control" type="text" maxlength="80" data-operator-new-name placeholder="Dejar vacío para mantener" aria-label="Nuevo nombre para ${escapeHtml(operator.username)}"></td>
+                    <td><input class="form-control" type="password" minlength="8" maxlength="128" autocomplete="new-password" data-operator-new-password placeholder="Nueva contraseña (mín. 8)" aria-label="Nueva contraseña para ${escapeHtml(operator.username)}"></td>
+                    <td>
+                        <button class="secondary-btn" type="button" data-action="update-managed-operator" data-username="${escapeHtml(operator.username)}">Guardar</button>
+                        <button class="send-btn" style="background:var(--danger);margin-left:6px" type="button" data-action="delete-managed-operator" data-username="${escapeHtml(operator.username)}">Eliminar</button>
+                    </td>
+                </tr>
+            `).join("");
         }
 
         function renderOnlineUsers() {
@@ -1257,6 +1293,85 @@
             } catch (error) {
                 console.error("No se pudieron cargar las campañas administrativas:", error);
                 showToast(error.message || "No se pudieron cargar las campañas.");
+            }
+        }
+
+        async function loadManagedOperators() {
+            if (appState.currentRole !== "admin") return;
+            try {
+                const response = await apiFetch("/api/users");
+                const result = await response.json();
+                if (!response.ok || !result.success || !Array.isArray(result.users)) {
+                    throw new Error(result.message || `HTTP ${response.status}`);
+                }
+                appState.managedOperators = result.users.filter(user =>
+                    user && user.role === "operador" && typeof user.username === "string"
+                );
+                const table = document.getElementById("managedOperatorsTableBody");
+                if (table) table.innerHTML = renderManagedOperatorRows();
+            } catch (error) {
+                console.error("No se pudieron cargar las cuentas de operadores:", error);
+                showToast(error.message || "No se pudieron cargar las cuentas de operadores.");
+            }
+        }
+
+        async function updateManagedOperator(button) {
+            if (appState.currentRole !== "admin" || !button.dataset.username) {
+                showToast("Solo el administrador puede administrar operadores.");
+                return;
+            }
+            const username = button.dataset.username;
+            const deleting = button.dataset.action === "delete-managed-operator";
+            if (deleting && !window.confirm(
+                `¿Eliminar la cuenta de ${username}? Se cerrará su sesión y se conservarán sus reportes e historial.`
+            )) return;
+
+            const row = button.closest("tr");
+            const newUsername = row?.querySelector("[data-operator-new-name]")?.value.trim() || "";
+            const newPassword = row?.querySelector("[data-operator-new-password]")?.value || "";
+            if (!deleting && !newUsername && !newPassword) {
+                showToast("Escribe un nombre nuevo o una contraseña nueva.");
+                return;
+            }
+            if (!deleting && newPassword && (newPassword.length < 8 || newPassword.length > 128)) {
+                showToast("La nueva contraseña debe tener entre 8 y 128 caracteres.");
+                return;
+            }
+
+            button.disabled = true;
+            try {
+                const response = await apiFetch(`/api/users/${encodeURIComponent(username)}`, deleting
+                    ? { method: "DELETE" }
+                    : {
+                        method: "PATCH",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                            ...(newUsername ? { username: newUsername } : {}),
+                            ...(newPassword ? { password: newPassword } : {})
+                        })
+                    });
+                const result = await response.json();
+                if (!response.ok || !result.success) {
+                    throw new Error(result.message || `HTTP ${response.status}`);
+                }
+                if (deleting) {
+                    appState.managedOperators = appState.managedOperators.filter(user => user.username !== username);
+                    showToast(`Se eliminó la cuenta de ${username}; el historial se conservó.`);
+                } else {
+                    if (newUsername) {
+                        const filter = document.getElementById("operatorAccountFilter");
+                        if (filter) filter.value = "";
+                    }
+                    showToast(`Se actualizaron los datos de ${result.user.username}.`);
+                }
+                const table = document.getElementById("managedOperatorsTableBody");
+                if (table) table.innerHTML = renderManagedOperatorRows();
+                if (!deleting) await loadManagedOperators();
+            } catch (error) {
+                console.error("No se pudo actualizar la cuenta del operador:", error);
+                showToast(error.message || "No se pudo actualizar la cuenta del operador.");
+            } finally {
+                button.disabled = false;
             }
         }
 
@@ -2088,6 +2203,7 @@
                 loadPermanentHistory();
             }
             if (user.role === "admin") loadAdminCampaigns();
+            if (user.role === "admin") loadManagedOperators();
         }
 
         // # AQUI SE VALIDA EL LOGIN CON LA API Y NO CON UN ROL ELEGIDO EN EL NAVEGADOR
@@ -2186,6 +2302,7 @@
                 if (!response.ok || !result.success) throw new Error(result.message || "No se pudo crear el usuario.");
                 form.reset();
                 showToast(`Cuenta creada para ${result.user.username}.`);
+                if (role === "operador") await loadManagedOperators();
             } catch (error) {
                 showToast(error.message || "No se pudo crear la cuenta.");
             }
@@ -2257,6 +2374,7 @@
                     else if (action === "download-daily-report-file") downloadDailyReportFile(actionButton.dataset.id);
                     else if (action === "download-campaign-excel") downloadActiveCampaignExcel();
                     else if (action === "set-campaign-active" || action === "delete-campaign") updateManagedCampaign(actionButton);
+                    else if (action === "update-managed-operator" || action === "delete-managed-operator") updateManagedOperator(actionButton);
                     else if (action === "download-uploaded-report") downloadUploadedReport(actionButton.dataset.id);
                     else if (action === "delete-daily-report") deleteAdminRecord("daily-report", actionButton.dataset.id, actionButton);
                     else if (action === "delete-uploaded-report") deleteAdminRecord("uploaded-report", actionButton.dataset.id, actionButton);
@@ -2344,6 +2462,12 @@
                     refreshReportViews();
                     refreshDailyReportViews();
                     refreshIncidenceViews();
+                }
+            });
+            document.addEventListener("input", event => {
+                if (event.target instanceof HTMLInputElement && event.target.id === "operatorAccountFilter") {
+                    const table = document.getElementById("managedOperatorsTableBody");
+                    if (table) table.innerHTML = renderManagedOperatorRows();
                 }
             });
             document.addEventListener("dragover", event => {

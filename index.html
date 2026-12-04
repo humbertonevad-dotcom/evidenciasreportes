@@ -255,6 +255,7 @@
             operatorFilter: "",
             selectedFile: null,
             campaignFile: null,
+            campaignOperators: [],
             activeCampaign: null,
             activeCategory: "cobranza",
             activeChat: { type: "general", target: "" },
@@ -373,6 +374,9 @@
             if (!campaign) return '<p class="muted">No hay una campaña telefónica activa.</p>';
             if (!campaign.clients?.length) return '<p class="muted">La campaña no contiene clientes para mostrar.</p>';
             return `
+                <div class="form-row" style="margin-bottom:12px">
+                    <button class="send-btn" type="button" data-action="download-campaign-excel">Descargar Excel de control de calidad</button>
+                </div>
                 <div class="data-table-wrap"><table class="data-table">
                     <thead><tr><th>Cliente</th><th>Cédula / RIF</th><th>Teléfonos</th><th>Estado</th><th>Notas</th><th>Acción</th></tr></thead>
                     <tbody>${campaign.clients.map(client => `
@@ -401,6 +405,7 @@
                 <section class="card-panel">
                     <h2 class="card-title">☎️ Campaña de teléfonos</h2>
                     <p class="muted">${escapeHtml(description)}</p>
+                    <p class="muted">Al terminar la gestión, descarga el Excel y súbelo en “Reportes del día” para registrarlo en el histórico de reportes.</p>
                     <div id="operatorCampaignContent">${renderOperatorCampaignContent()}</div>
                 </section>`;
         }
@@ -524,6 +529,12 @@
                 <section class="card-panel">
                     <h2 class="card-title">☎️ Cargar campaña telefónica</h2>
                     <p class="muted">Carga un archivo CSV, XLS o XLSX con cédula/RIF o razón social y columnas de teléfono. La nueva carga pasa a ser la campaña activa.</p>
+                    <label class="muted" for="campaignTargetOperator">Asignar campaña a:
+                        <select class="form-control" id="campaignTargetOperator" style="display:block;width:100%;margin-top:5px">
+                            <option value="all">Todos los operadores</option>
+                            ${appState.campaignOperators.map(operator => `<option value="${escapeHtml(operator.username)}">${escapeHtml(operator.username)}</option>`).join("")}
+                        </select>
+                    </label>
                     <div class="form-row" style="align-items:center">
                         <input id="campaignFileInput" type="file" accept=".csv,.xls,.xlsx" hidden>
                         <button class="secondary-btn" type="button" data-action="choose-campaign-file">Seleccionar archivo</button>
@@ -1170,6 +1181,31 @@
             }
         }
 
+        async function loadCampaignOperators() {
+            if (!canManageRecords()) return;
+            try {
+                const response = await apiFetch("/api/campaigns/operators");
+                const result = await response.json();
+                if (!response.ok || !result.success || !Array.isArray(result.operators)) {
+                    throw new Error(result.message || `HTTP ${response.status}`);
+                }
+                appState.campaignOperators = result.operators.filter(operator =>
+                    operator && typeof operator.username === "string"
+                );
+                const select = document.getElementById("campaignTargetOperator");
+                if (select) {
+                    const selected = select.value || "all";
+                    select.innerHTML = `<option value="all">Todos los operadores</option>${appState.campaignOperators
+                        .map(operator => `<option value="${escapeHtml(operator.username)}">${escapeHtml(operator.username)}</option>`)
+                        .join("")}`;
+                    if ([...select.options].some(option => option.value === selected)) select.value = selected;
+                }
+            } catch (error) {
+                console.error("No se pudo cargar la lista de operadores para campañas:", error);
+                showToast(error.message || "No se pudo cargar la lista de operadores.");
+            }
+        }
+
         async function loadActiveCampaign() {
             if (!appState.userName || appState.currentRole !== "operador") return;
             const username = appState.userName;
@@ -1390,6 +1426,14 @@
             await downloadFile("/api/daily-reports/excel");
         }
 
+        async function downloadActiveCampaignExcel() {
+            if (appState.currentRole !== "operador" || !appState.activeCampaign) {
+                showToast("No hay una campaña disponible para exportar.");
+                return;
+            }
+            await downloadFile("/api/campaigns/active/excel");
+        }
+
         async function downloadAllDailyReportsText() {
             await downloadFile("/api/daily-reports/all/txt");
         }
@@ -1608,6 +1652,7 @@
             const input = document.getElementById("campaignFileInput");
             const formData = new FormData();
             formData.append("campaign", appState.campaignFile);
+            formData.append("targetOperator", document.getElementById("campaignTargetOperator")?.value || "all");
             if (button) button.disabled = true;
             if (status) status.textContent = "Validando y cargando la campaña...";
             try {
@@ -1618,7 +1663,10 @@
                 }
                 const { clientCount, phoneCount, skippedRows } = result.campaign;
                 const skippedMessage = skippedRows ? ` Se omitieron ${skippedRows} filas sin datos válidos.` : "";
-                if (status) status.textContent = `Campaña activa: ${clientCount} clientes y ${phoneCount} teléfonos.${skippedMessage}`;
+                const targetMessage = result.campaign.targetOperator === "all"
+                    ? " para todos los operadores"
+                    : ` para ${result.campaign.targetOperator}`;
+                if (status) status.textContent = `Campaña cargada${targetMessage}: ${clientCount} clientes y ${phoneCount} teléfonos.${skippedMessage}`;
                 appState.campaignFile = null;
                 if (input) input.value = "";
                 const fileName = document.getElementById("campaignFileName");
@@ -1900,6 +1948,7 @@
             appState.operatorStatus = "Activo";
             appState.selectedFile = null;
             appState.campaignFile = null;
+            appState.campaignOperators = [];
             appState.activeCampaign = null;
             appState.onlineUsers = [];
             appState.reports = [];
@@ -1931,6 +1980,7 @@
             loadReports();
             if (user.role === "operador") loadActiveCampaign();
             if (canManageRecords()) {
+                loadCampaignOperators();
                 loadDailyReports();
                 loadIncidences();
                 loadPermanentHistory();
@@ -2102,6 +2152,7 @@
                     else if (action === "download-daily-reports") downloadDailyReports();
                     else if (action === "download-daily-reports-txt") downloadAllDailyReportsText();
                     else if (action === "download-daily-report-file") downloadDailyReportFile(actionButton.dataset.id);
+                    else if (action === "download-campaign-excel") downloadActiveCampaignExcel();
                     else if (action === "download-uploaded-report") downloadUploadedReport(actionButton.dataset.id);
                     else if (action === "delete-daily-report") deleteAdminRecord("daily-report", actionButton.dataset.id, actionButton);
                     else if (action === "delete-uploaded-report") deleteAdminRecord("uploaded-report", actionButton.dataset.id, actionButton);

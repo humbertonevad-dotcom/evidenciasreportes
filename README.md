@@ -71,5 +71,6 @@ Los directorios y archivos de datos se crean al usarse. Los reportes diarios se 
 - Registro persistente de reclamos por tarifa y convenios de pago, con razón social, CC, municipio, monto y datos de contacto.
 - El Excel consolidado incluye pestañas separadas para reportes, efectivas por zona, pagos expeditos e incidencias.
 - Los operadores solo consultan/descargan sus propios reportes; supervisores y administradores pueden consultar el conjunto.
-- Supervisores y administradores pueden cargar campañas CSV, XLS o XLSX. El servidor agrupa los registros por cédula/RIF o razón social, deduplica teléfonos y activa la carga más reciente.
-- Los operadores consultan la campaña activa y guardan por cliente un estado (Activo/Inactivo) y notas asociadas a su usuario. Las campañas y estados se conservan en `campaigns.json` y `phone_status.json`, excluidos de Git.
+- Supervisores y administradores pueden cargar campañas CSV, XLS o XLSX y asignarlas a todos los operadores o a uno específico. Cada operador recibe la campaña asignada más reciente, o la última campaña general disponible.
+- El servidor agrupa los registros por cédula/RIF o razón social y deduplica teléfonos. Los operadores guardan por cliente un estado (Activo/Inactivo) y notas asociadas a su usuario, y pueden exportar su campaña con esos datos a Excel para control de calidad.
+- El Excel de control de calidad se puede subir desde el formulario de reportes del operador para que quede registrado en el Histórico de Reportes. Las campañas y estados se conservan en `campaigns.json` y `phone_status.json`, excluidos de Git.

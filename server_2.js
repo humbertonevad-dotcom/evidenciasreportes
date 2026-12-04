@@ -176,6 +176,7 @@ function loadCampaigns() {
     if (!Array.isArray(savedCampaigns) || savedCampaigns.some(campaign =>
         !campaign || typeof campaign.id !== "string" ||
         typeof campaign.originalName !== "string" || typeof campaign.uploadedAt !== "string" ||
+        (campaign.targetOperator != null && typeof campaign.targetOperator !== "string") ||
         !Array.isArray(campaign.clients) || campaign.clients.some(client =>
             !client || typeof client.clientKey !== "string" ||
             typeof client.businessName !== "string" || typeof client.document !== "string" ||
@@ -202,6 +203,14 @@ function loadPhoneStatuses() {
 
 let campaigns = loadCampaigns();
 let phoneStatuses = loadPhoneStatuses();
+
+function activeCampaignForOperator(username) {
+    const operatorKey = normalizeUsername(username);
+    return campaigns.find(campaign =>
+        !campaign.targetOperator ||
+        normalizeUsername(campaign.targetOperator) === operatorKey
+    ) || null;
+}
 
 function loadMessages() {
     const savedMessages = readJsonFile(messagesFilePath, []);
@@ -734,6 +743,7 @@ app.use((request, response, next) => {
     if (origin && allowedFrontendOrigins.has(origin)) {
         response.setHeader("Access-Control-Allow-Origin", origin);
         response.setHeader("Access-Control-Allow-Credentials", "true");
+        response.setHeader("Access-Control-Expose-Headers", "Content-Disposition");
         response.setHeader("Vary", "Origin");
         if (request.method === "OPTIONS") {
             response.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
@@ -1297,12 +1307,28 @@ app.post("/api/campaigns", requireAuth, requireRole("supervisor", "admin"), uplo
         return;
     }
 
+    const requestedTarget = typeof request.body?.targetOperator === "string"
+        ? request.body.targetOperator.trim()
+        : "all";
+    const targetUser = requestedTarget === "all"
+        ? null
+        : users.find(user =>
+            user.role === "operador" &&
+            normalizeUsername(user.username) === normalizeUsername(requestedTarget)
+        );
+    if (requestedTarget !== "all" && !targetUser) {
+        safeUnlink(request.file.path);
+        response.status(400).json({ success: false, message: "Selecciona un operador válido o todos los operadores." });
+        return;
+    }
+
     const originalName = path.basename(request.file.originalname).slice(0, 180);
     const campaign = {
         id: randomUUID(),
         name: originalName.slice(0, 120),
         originalName,
         uploadedBy: request.auth.user.username,
+        targetOperator: targetUser ? targetUser.username : null,
         uploadedAt: new Date().toISOString(),
         clientCount: parsedCampaign.clients.length,
         phoneCount: parsedCampaign.phoneCount,
@@ -1320,7 +1346,8 @@ app.post("/api/campaigns", requireAuth, requireRole("supervisor", "admin"), uplo
         return;
     }
     safeUnlink(request.file.path);
-    io.to("general").emit("campaign:updated", { id: campaign.id });
+    const updateRoom = campaign.targetOperator ? userRoom(campaign.targetOperator) : "general";
+    io.to(updateRoom).emit("campaign:updated", { id: campaign.id });
     response.status(201).json({
         success: true,
         campaign: {
@@ -1328,6 +1355,7 @@ app.post("/api/campaigns", requireAuth, requireRole("supervisor", "admin"), uplo
             name: campaign.name,
             originalName: campaign.originalName,
             uploadedBy: campaign.uploadedBy,
+            targetOperator: campaign.targetOperator || "all",
             uploadedAt: campaign.uploadedAt,
             clientCount: campaign.clientCount,
             phoneCount: campaign.phoneCount,
@@ -1336,8 +1364,70 @@ app.post("/api/campaigns", requireAuth, requireRole("supervisor", "admin"), uplo
     });
 });
 
+app.get("/api/campaigns/operators", requireAuth, requireRole("supervisor", "admin"), (request, response) => {
+    response.json({
+        success: true,
+        operators: users
+            .filter(user => user.role === "operador")
+            .map(user => ({ username: user.username }))
+    });
+});
+
+app.get("/api/campaigns/active/excel", requireAuth, requireRole("operador"), (request, response, next) => {
+    const campaign = activeCampaignForOperator(request.auth.user.username);
+    if (!campaign) {
+        response.status(404).json({ success: false, message: "No tienes una campaña activa para exportar." });
+        return;
+    }
+
+    try {
+        const operatorKey = normalizeUsername(request.auth.user.username);
+        const clientStatuses = new Map(phoneStatuses
+            .filter(item => item.campaignId === campaign.id &&
+                normalizeUsername(item.operator) === operatorKey)
+            .map(item => [item.clientKey, item]));
+        const rows = [
+            ["Campaña", campaign.name || campaign.originalName],
+            ["Archivo original", campaign.originalName],
+            ["Operador", request.auth.user.username],
+            ["Fecha de exportación", new Date().toISOString()],
+            [],
+            ["Cédula / RIF", "Razón social", "Teléfono", "Estado", "Notas"]
+        ];
+        for (const client of campaign.clients) {
+            const saved = clientStatuses.get(client.clientKey);
+            for (const phone of client.phones) {
+                rows.push([
+                    client.document || "",
+                    client.businessName,
+                    phone,
+                    saved?.status || "Activo",
+                    saved?.notes || ""
+                ]);
+            }
+        }
+
+        const workbook = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(
+            workbook,
+            XLSX.utils.aoa_to_sheet(rows),
+            "ControlCalidad"
+        );
+        const excelFile = XLSX.write(workbook, { bookType: "xlsx", type: "buffer" });
+        const safeOperator = request.auth.user.username.replace(/[^\w.-]+/g, "_");
+        const fileName = `Campana_${safeOperator}_${new Date().toISOString().slice(0, 10)}.xlsx`;
+        response
+            .status(200)
+            .set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            .set("Content-Disposition", `attachment; filename="${fileName}"`)
+            .send(excelFile);
+    } catch (error) {
+        next(error);
+    }
+});
+
 app.get("/api/campaigns/active", requireAuth, requireRole("operador"), (request, response) => {
-    const campaign = campaigns[0];
+    const campaign = activeCampaignForOperator(request.auth.user.username);
     if (!campaign) {
         response.json({ success: true, campaign: null });
         return;
@@ -1367,7 +1457,7 @@ app.get("/api/campaigns/active", requireAuth, requireRole("operador"), (request,
 });
 
 app.put("/api/campaigns/active/:clientKey", requireAuth, requireRole("operador"), (request, response, next) => {
-    const campaign = campaigns[0];
+    const campaign = activeCampaignForOperator(request.auth.user.username);
     if (!campaign) {
         response.status(404).json({ success: false, message: "No hay una campaña activa." });
         return;

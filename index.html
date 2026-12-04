@@ -447,17 +447,33 @@
                         <tbody id="operatorIncidencesTableBody">${renderIncidenceRows()}</tbody>
                     </table></div>
                 </section>`;
+            const uploadPanel = `
+                <section class="card-panel">
+                    <h2 class="card-title">📤 Subir archivo de reporte</h2>
+                    <p class="muted">Selecciona un archivo CSV, XLS o XLSX para registrarlo y enviarlo a revisión.</p>
+                    <div class="form-row">
+                        <input class="form-control grow" id="reportCampaign" type="text" maxlength="120" placeholder="Campaña (opcional)" aria-label="Campaña opcional">
+                        <input class="form-control" id="reportDate" type="date" aria-label="Fecha del reporte">
+                    </div>
+                    <div class="form-row dropzone" style="align-items:center">
+                        <input id="reportFileInput" type="file" accept=".csv,.xls,.xlsx" hidden>
+                        <button class="secondary-btn" type="button" data-action="choose-file">Seleccionar archivo</button>
+                        <button class="send-btn" type="button" data-action="upload-report">Revisar y subir</button>
+                        <span class="selected-file" id="selectedFileName">Sin archivo seleccionado</span>
+                    </div>
+                </section>`;
             const historyPanel = `
                 <section class="card-panel">
-                    <h2 class="card-title">📂 Histórico de reportes recientes</h2>
+                    <h2 class="card-title">📅 Histórico de fechas — Base de datos por operador</h2>
+                    <p class="muted">Archivos cargados y reportes/números registrados por operador.</p>
                     <div class="data-table-wrap"><table class="data-table">
-                        <thead><tr><th>Fecha</th><th>Operador</th><th>Archivo</th><th>Estado</th><th>Acción</th></tr></thead>
+                        <thead><tr><th>Fecha</th><th>Operador</th><th>Tipo / Archivo</th><th>Números / Métricas</th><th>Estado</th><th>Acción</th></tr></thead>
                         <tbody id="reportsTableBody">${renderReportRows()}</tbody>
                     </table></div>
                 </section>`;
             const moduleContent = appState.activeCategory === "plantillas"
                 ? dailyReportPanel + incidencePanel
-                : appState.activeCategory === "historico" ? historyPanel : statusPanel;
+                : appState.activeCategory === "historico" ? uploadPanel + historyPanel : statusPanel;
             return `
                 <div class="dashboard-grid">
                     <div class="dashboard-primary">
@@ -469,19 +485,98 @@
         }
 
         function renderReportRows() {
-            if (!appState.reports.length) return '<tr><td colspan="5">No hay reportes cargados todavía.</td></tr>';
-            return appState.reports.map(report => `
+            const uploadedReports = filterByOperator(appState.reports).map(report => ({
+                date: uploadedReportDate(report) || "—",
+                operator: report.operator,
+                type: `${report.campaign || "Plantillas Excel"} · ${report.originalName || "Archivo"}`,
+                metrics: formatOperatorNumbers(report),
+                status: report.status || "En revisión",
+                action: `${report.fileName ? `<button class="secondary-btn" type="button" data-action="download-uploaded-report" data-id="${escapeHtml(report.id)}">Descargar</button>` : "No disponible"}`,
+                kind: "uploaded"
+            }));
+            const dailyReports = filterByOperator(appState.dailyReports).map(report => ({
+                date: report.date || "—",
+                operator: report.operator,
+                type: `Reporte diario · ${report.fileName || "Archivo no disponible"}`,
+                metrics: formatDailyReportMetrics(report),
+                status: "Registrado",
+                action: report.fileName
+                    ? `<button class="secondary-btn" type="button" data-action="download-daily-report-file" data-id="${escapeHtml(report.id)}">Descargar TXT</button>`
+                    : "No disponible",
+                kind: "daily"
+            }));
+            const incidences = filterByOperator(appState.incidences).map(incidence => ({
+                date: incidence.date || "—",
+                operator: incidence.operator,
+                type: incidence.type === "RECLAMO" ? "Reclamo por tarifa" : "Convenio de pago",
+                metrics: [
+                    incidence.razonSocial,
+                    incidence.amount == null || !Number.isFinite(Number(incidence.amount))
+                        ? ""
+                        : `Monto: $${Number(incidence.amount).toFixed(2)}`,
+                    incidence.description || ""
+                ].filter(Boolean).join(" · ") || "Incidencia registrada",
+                status: "Registrado",
+                action: "—",
+                kind: "incidence"
+            }));
+            const records = [...uploadedReports, ...dailyReports, ...incidences]
+                .sort((first, second) => second.date.localeCompare(first.date));
+            if (!records.length) return '<tr><td colspan="6">Todavía no hay archivos ni reportes registrados para el operador seleccionado.</td></tr>';
+            return records.map(record => `
                 <tr>
-                    <td>${escapeHtml(report.reportDate || new Date(report.uploadedAt).toLocaleDateString())}</td>
-                    <td>${escapeHtml(report.operator)}</td>
-                    <td>${escapeHtml(report.originalName)}</td>
-                    <td><span class="badge-status ${report.status === "Aprobado" ? "badge-success" : report.status === "Rechazado" ? "badge-danger" : "badge-warning"}">${escapeHtml(report.status || "En revisión")}</span></td>
-                    <td>
-                        <button class="secondary-btn" type="button" data-action="open-preview" data-date="${escapeHtml(report.reportDate || new Date(report.uploadedAt).toLocaleDateString())}" data-operator="${escapeHtml(report.operator)}">Ver</button>
-                        ${report.fileName ? `<button class="secondary-btn" type="button" data-action="download-uploaded-report" data-id="${escapeHtml(report.id)}">Descargar</button>` : ""}
-                    </td>
+                    <td>${escapeHtml(record.date)}</td>
+                    <td>${escapeHtml(record.operator)}</td>
+                    <td>${escapeHtml(record.type)}</td>
+                    <td>${escapeHtml(record.metrics)}</td>
+                    <td><span class="badge-status ${record.kind !== "uploaded" || record.status === "Aprobado" ? "badge-success" : record.status === "Rechazado" ? "badge-danger" : "badge-warning"}">${escapeHtml(record.status)}</span></td>
+                    <td>${record.action}</td>
                 </tr>
             `).join("");
+        }
+
+        function formatOperatorNumbers(report) {
+            const metrics = [];
+            if (report.metrics && typeof report.metrics === "object") {
+                if (report.metrics.totalCases != null) metrics.push(`Casos: ${report.metrics.totalCases}`);
+                if (report.metrics.amount != null && Number.isFinite(Number(report.metrics.amount))) {
+                    metrics.push(`Monto: $${Number(report.metrics.amount).toFixed(2)}`);
+                }
+            }
+            const reportDate = uploadedReportDate(report);
+            const matchingDaily = appState.dailyReports.find(daily =>
+                normalizeOperatorName(daily.operator) === normalizeOperatorName(report.operator) &&
+                (!reportDate || daily.date === reportDate)
+            );
+            const stats = matchingDaily?.details?.callStats;
+            if (stats) {
+                if (stats.callsMade != null) metrics.push(`Llamadas: ${stats.callsMade}`);
+                if (stats.collectionTotal != null && Number.isFinite(Number(stats.collectionTotal))) {
+                    metrics.push(`Cobranza: $${Number(stats.collectionTotal).toFixed(2)}`);
+                }
+            }
+            return metrics.length ? metrics.join(" · ") : "Archivo cargado";
+        }
+
+        function uploadedReportDate(report) {
+            if (typeof report.reportDate === "string" && report.reportDate) return report.reportDate;
+            const uploadedAt = Date.parse(report.uploadedAt || "");
+            return Number.isNaN(uploadedAt) ? "" : new Date(uploadedAt).toISOString().slice(0, 10);
+        }
+
+        function formatDailyReportMetrics(report) {
+            const stats = report.details?.callStats;
+            if (!stats) return report.content ? report.content : "Reporte diario";
+            const metrics = [];
+            if (stats.callsMade != null) metrics.push(`Llamadas: ${stats.callsMade}`);
+            if (stats.callsNotEffective != null) metrics.push(`No efectivas: ${stats.callsNotEffective}`);
+            if (stats.solventesNotLoaded != null) metrics.push(`Solventes no cargadas: ${stats.solventesNotLoaded}`);
+            if (stats.collectionTotal != null && Number.isFinite(Number(stats.collectionTotal))) {
+                metrics.push(`Cobranza: $${Number(stats.collectionTotal).toFixed(2)}`);
+            }
+            const payments = report.details?.payments || [];
+            if (payments.length) metrics.push(`Pagos: ${payments.length}`);
+            return metrics.length ? metrics.join(" · ") : "Reporte diario";
         }
 
         function renderDailyReportRows() {
@@ -1207,6 +1302,8 @@
         function refreshDailyReportViews() {
             const table = document.getElementById("dailyReportsTableBody");
             if (table) table.innerHTML = renderDailyReportRows();
+            const historyTable = document.getElementById("reportsTableBody");
+            if (historyTable) historyTable.innerHTML = renderReportRows();
             const paymentsTable = document.getElementById("managementPaymentsBody");
             if (paymentsTable) paymentsTable.innerHTML = renderPaymentRows();
             refreshOperatorFilterOptions();
@@ -1215,6 +1312,8 @@
         function refreshIncidenceViews() {
             const operatorTable = document.getElementById("operatorIncidencesTableBody");
             if (operatorTable) operatorTable.innerHTML = renderIncidenceRows();
+            const historyTable = document.getElementById("reportsTableBody");
+            if (historyTable) historyTable.innerHTML = renderReportRows();
             const managementTable = document.getElementById("managementIncidencesTableBody");
             if (managementTable) managementTable.innerHTML = renderIncidenceRows(true);
             const claimsTable = document.getElementById("managementClaimsTableBody");
@@ -1231,12 +1330,12 @@
                 showToast("Selecciona un archivo CSV, XLS o XLSX.");
                 return;
             }
-            const uploadStatus = document.getElementById("uploadStatus");
-            const confirmButton = document.getElementById("confirmUploadButton");
-            if (!socket?.connected) {
-                showToast("Conecta con el servidor antes de subir el reporte.");
+            if (!appState.userName || appState.currentRole !== "operador") {
+                showToast("Inicia sesión como operador antes de subir un reporte.");
                 return;
             }
+            const uploadStatus = document.getElementById("uploadStatus");
+            const confirmButton = document.getElementById("confirmUploadButton");
 
             const formData = new FormData();
             formData.append("reporte", file);
@@ -1259,11 +1358,11 @@
                 if (fileInput) fileInput.value = "";
                 closeModal("uploadModal");
                 showToast("Reporte recibido por el servidor y enviado a revisión.");
-                await loadReports();
+                await Promise.all([loadReports(), loadDailyReports()]);
             } catch (error) {
                 console.error("Error al subir el archivo:", error);
                 if (uploadStatus) uploadStatus.textContent = error.message || "Falló la subida del archivo.";
-                showToast("No se pudo subir el archivo. Revisa la conexión e inténtalo de nuevo.");
+                showToast(error.message || "No se pudo subir el archivo. Revisa la conexión e inténtalo de nuevo.");
             } finally {
                 if (confirmButton) confirmButton.disabled = false;
             }

@@ -256,6 +256,7 @@
             selectedFile: null,
             campaignFile: null,
             campaignOperators: [],
+            managedCampaigns: [],
             activeCampaign: null,
             activeCategory: "cobranza",
             activeChat: { type: "general", target: "" },
@@ -869,13 +870,49 @@
             `).join("");
         }
 
-        function renderCallCenterView() {
+        function renderCallCenterView(includeCampaignManagement = false) {
             return `
                 <section class="card-panel">
                     <h2 class="card-title">📞 Operadores conectados</h2>
                     <div class="operator-card-grid" id="callCenterOperators">${renderOperatorCards()}</div>
                 </section>
+                ${includeCampaignManagement ? renderAdminCampaignManagementPanel() : ""}
             `;
+        }
+
+        function renderAdminCampaignManagementPanel() {
+            return `
+                <section class="card-panel">
+                    <h2 class="card-title">☎️ Campañas telefónicas</h2>
+                    <p class="muted">Administra las campañas asignadas y su disponibilidad para los operadores.</p>
+                    <div class="data-table-wrap"><table class="data-table">
+                        <thead><tr><th>Campaña / Archivo</th><th>Asignada a</th><th>Fecha de carga</th><th>Clientes</th><th>Teléfonos</th><th>Estado</th><th>Acciones</th></tr></thead>
+                        <tbody id="adminCampaignsTableBody">${renderAdminCampaignRows()}</tbody>
+                    </table></div>
+                </section>`;
+        }
+
+        function renderAdminCampaignRows() {
+            if (!appState.managedCampaigns.length) {
+                return '<tr><td colspan="7">No hay campañas cargadas.</td></tr>';
+            }
+            return appState.managedCampaigns.map(campaign => {
+                const active = campaign.active !== false;
+                const uploadedAt = Date.parse(campaign.uploadedAt || "");
+                return `
+                    <tr>
+                        <td>${escapeHtml(campaign.name || campaign.originalName || "Campaña")}<div class="muted">${escapeHtml(campaign.originalName || "")}</div></td>
+                        <td>${campaign.targetOperator ? escapeHtml(campaign.targetOperator) : "Todos los operadores"}</td>
+                        <td>${Number.isNaN(uploadedAt) ? "—" : escapeHtml(new Date(uploadedAt).toLocaleString())}</td>
+                        <td>${escapeHtml(campaign.clientCount == null ? 0 : campaign.clientCount)}</td>
+                        <td>${escapeHtml(campaign.phoneCount == null ? 0 : campaign.phoneCount)}</td>
+                        <td><span class="badge-status ${active ? "badge-success" : "badge-danger"}">${active ? "Activa" : "Inactiva"}</span></td>
+                        <td>
+                            <button class="secondary-btn" type="button" data-action="set-campaign-active" data-id="${escapeHtml(campaign.id)}" data-active="${active ? "false" : "true"}">${active ? "Desactivar" : "Activar"}</button>
+                            <button class="send-btn" style="background:var(--danger);margin-left:6px" type="button" data-action="delete-campaign" data-id="${escapeHtml(campaign.id)}">Eliminar</button>
+                        </td>
+                    </tr>`;
+            }).join("");
         }
 
         function renderOperatorCards() {
@@ -895,7 +932,7 @@
 
         // # AQUI SE CONSTRUYE LA VISTA ADMINISTRATIVA CON USUARIOS CONECTADOS EN TIEMPO REAL
         function renderAdminView() {
-            if (appState.activeCategory === "cobranza") return renderCallCenterView();
+            if (appState.activeCategory === "cobranza") return renderCallCenterView(true);
             if (appState.activeCategory === "historico") return renderReportHistoryView();
             return `
                 <div class="dashboard-grid">
@@ -1203,6 +1240,70 @@
             } catch (error) {
                 console.error("No se pudo cargar la lista de operadores para campañas:", error);
                 showToast(error.message || "No se pudo cargar la lista de operadores.");
+            }
+        }
+
+        async function loadAdminCampaigns() {
+            if (appState.currentRole !== "admin") return;
+            try {
+                const response = await apiFetch("/api/campaigns");
+                const result = await response.json();
+                if (!response.ok || !result.success || !Array.isArray(result.campaigns)) {
+                    throw new Error(result.message || `HTTP ${response.status}`);
+                }
+                appState.managedCampaigns = result.campaigns;
+                const table = document.getElementById("adminCampaignsTableBody");
+                if (table) table.innerHTML = renderAdminCampaignRows();
+            } catch (error) {
+                console.error("No se pudieron cargar las campañas administrativas:", error);
+                showToast(error.message || "No se pudieron cargar las campañas.");
+            }
+        }
+
+        async function updateManagedCampaign(button) {
+            if (appState.currentRole !== "admin" || !button.dataset.id) {
+                showToast("Solo el administrador puede administrar campañas.");
+                return;
+            }
+            const campaign = appState.managedCampaigns.find(item => item.id === button.dataset.id);
+            if (!campaign) {
+                showToast("No se encontró la campaña seleccionada.");
+                return;
+            }
+            const deleting = button.dataset.action === "delete-campaign";
+            if (deleting && !window.confirm(
+                `¿Eliminar permanentemente la campaña "${campaign.name || campaign.originalName}" y sus estados y notas? Esta acción no se puede deshacer.`
+            )) return;
+
+            const active = button.dataset.active === "true";
+            button.disabled = true;
+            try {
+                const response = deleting
+                    ? await apiFetch(`/api/campaigns/${encodeURIComponent(campaign.id)}`, { method: "DELETE" })
+                    : await apiFetch(`/api/campaigns/${encodeURIComponent(campaign.id)}/status`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ active })
+                    });
+                const result = await response.json();
+                if (!response.ok || !result.success) {
+                    throw new Error(result.message || `HTTP ${response.status}`);
+                }
+                appState.managedCampaigns = deleting
+                    ? appState.managedCampaigns.filter(item => item.id !== campaign.id)
+                    : appState.managedCampaigns.map(item =>
+                        item.id === campaign.id ? { ...item, active } : item
+                    );
+                const table = document.getElementById("adminCampaignsTableBody");
+                if (table) table.innerHTML = renderAdminCampaignRows();
+                showToast(deleting
+                    ? "Campaña y estados asociados eliminados."
+                    : `Campaña ${active ? "activada" : "desactivada"}.`);
+            } catch (error) {
+                console.error("No se pudo actualizar la campaña:", error);
+                showToast(error.message || "No se pudo actualizar la campaña.");
+            } finally {
+                button.disabled = false;
             }
         }
 
@@ -1949,6 +2050,7 @@
             appState.selectedFile = null;
             appState.campaignFile = null;
             appState.campaignOperators = [];
+            appState.managedCampaigns = [];
             appState.activeCampaign = null;
             appState.onlineUsers = [];
             appState.reports = [];
@@ -1985,6 +2087,7 @@
                 loadIncidences();
                 loadPermanentHistory();
             }
+            if (user.role === "admin") loadAdminCampaigns();
         }
 
         // # AQUI SE VALIDA EL LOGIN CON LA API Y NO CON UN ROL ELEGIDO EN EL NAVEGADOR
@@ -2153,6 +2256,7 @@
                     else if (action === "download-daily-reports-txt") downloadAllDailyReportsText();
                     else if (action === "download-daily-report-file") downloadDailyReportFile(actionButton.dataset.id);
                     else if (action === "download-campaign-excel") downloadActiveCampaignExcel();
+                    else if (action === "set-campaign-active" || action === "delete-campaign") updateManagedCampaign(actionButton);
                     else if (action === "download-uploaded-report") downloadUploadedReport(actionButton.dataset.id);
                     else if (action === "delete-daily-report") deleteAdminRecord("daily-report", actionButton.dataset.id, actionButton);
                     else if (action === "delete-uploaded-report") deleteAdminRecord("uploaded-report", actionButton.dataset.id, actionButton);
@@ -2330,6 +2434,9 @@
             socket.on("notification:new", addNotification);
             socket.on("campaign:updated", () => {
                 if (appState.currentRole === "operador") loadActiveCampaign();
+            });
+            socket.on("campaigns:update", () => {
+                if (appState.currentRole === "admin") loadAdminCampaigns();
             });
         }
 

@@ -177,6 +177,7 @@ function loadCampaigns() {
         !campaign || typeof campaign.id !== "string" ||
         typeof campaign.originalName !== "string" || typeof campaign.uploadedAt !== "string" ||
         (campaign.targetOperator != null && typeof campaign.targetOperator !== "string") ||
+        (campaign.active != null && typeof campaign.active !== "boolean") ||
         !Array.isArray(campaign.clients) || campaign.clients.some(client =>
             !client || typeof client.clientKey !== "string" ||
             typeof client.businessName !== "string" || typeof client.document !== "string" ||
@@ -207,9 +208,30 @@ let phoneStatuses = loadPhoneStatuses();
 function activeCampaignForOperator(username) {
     const operatorKey = normalizeUsername(username);
     return campaigns.find(campaign =>
-        !campaign.targetOperator ||
-        normalizeUsername(campaign.targetOperator) === operatorKey
+        campaign.active !== false &&
+        (!campaign.targetOperator || normalizeUsername(campaign.targetOperator) === operatorKey)
     ) || null;
+}
+
+function saveCampaignDeletion(updatedCampaigns, updatedStatuses) {
+    try {
+        saveJsonFile(campaignsFilePath, updatedCampaigns);
+        saveJsonFile(phoneStatusesFilePath, updatedStatuses);
+    } catch (error) {
+        try {
+            saveJsonFile(campaignsFilePath, campaigns);
+        } catch (restoreError) {
+            console.error("No se pudo restaurar campaigns.json tras un error al eliminar una campaña:", restoreError.message);
+        }
+        try {
+            saveJsonFile(phoneStatusesFilePath, phoneStatuses);
+        } catch (restoreError) {
+            console.error("No se pudo restaurar phone_status.json tras un error al eliminar una campaña:", restoreError.message);
+        }
+        throw error;
+    }
+    campaigns = updatedCampaigns;
+    phoneStatuses = updatedStatuses;
 }
 
 function loadMessages() {
@@ -1292,6 +1314,25 @@ app.get("/api/reports/:id/file", requireAuth, requireRole("supervisor", "admin")
     response.download(filePath, report.originalName);
 });
 
+app.get("/api/campaigns", requireAuth, requireRole("admin"), (request, response) => {
+    response.json({
+        success: true,
+        campaigns: campaigns.map(campaign => ({
+            id: campaign.id,
+            name: campaign.name || campaign.originalName,
+            originalName: campaign.originalName,
+            targetOperator: campaign.targetOperator || null,
+            uploadedBy: campaign.uploadedBy || "",
+            uploadedAt: campaign.uploadedAt,
+            clientCount: campaign.clientCount == null ? campaign.clients.length : campaign.clientCount,
+            phoneCount: campaign.phoneCount == null
+                ? campaign.clients.reduce((total, client) => total + client.phones.length, 0)
+                : campaign.phoneCount,
+            active: campaign.active !== false
+        }))
+    });
+});
+
 app.post("/api/campaigns", requireAuth, requireRole("supervisor", "admin"), upload.single("campaign"), (request, response, next) => {
     if (!request.file) {
         response.status(400).json({ success: false, message: "Selecciona un archivo CSV, XLS o XLSX para la campaña." });
@@ -1330,6 +1371,7 @@ app.post("/api/campaigns", requireAuth, requireRole("supervisor", "admin"), uplo
         uploadedBy: request.auth.user.username,
         targetOperator: targetUser ? targetUser.username : null,
         uploadedAt: new Date().toISOString(),
+        active: true,
         clientCount: parsedCampaign.clients.length,
         phoneCount: parsedCampaign.phoneCount,
         skippedRows: parsedCampaign.skippedRows,
@@ -1348,6 +1390,7 @@ app.post("/api/campaigns", requireAuth, requireRole("supervisor", "admin"), uplo
     safeUnlink(request.file.path);
     const updateRoom = campaign.targetOperator ? userRoom(campaign.targetOperator) : "general";
     io.to(updateRoom).emit("campaign:updated", { id: campaign.id });
+    io.to("management").emit("campaigns:update", { id: campaign.id });
     response.status(201).json({
         success: true,
         campaign: {
@@ -1362,6 +1405,57 @@ app.post("/api/campaigns", requireAuth, requireRole("supervisor", "admin"), uplo
             skippedRows: campaign.skippedRows
         }
     });
+});
+
+app.post("/api/campaigns/:id/status", requireAuth, requireRole("admin"), (request, response, next) => {
+    const active = request.body?.active;
+    if (typeof active !== "boolean") {
+        response.status(400).json({ success: false, message: "El estado de la campaña debe ser activo o inactivo." });
+        return;
+    }
+    const campaign = campaigns.find(item => item.id === request.params.id);
+    if (!campaign) {
+        response.status(404).json({ success: false, message: "No se encontró la campaña solicitada." });
+        return;
+    }
+    if ((campaign.active !== false) === active) {
+        response.json({ success: true, campaign: { id: campaign.id, active } });
+        return;
+    }
+
+    const updatedCampaigns = campaigns.map(item =>
+        item.id === campaign.id ? { ...item, active } : item
+    );
+    try {
+        saveJsonFile(campaignsFilePath, updatedCampaigns);
+    } catch (error) {
+        next(error);
+        return;
+    }
+    campaigns = updatedCampaigns;
+    io.to("management").emit("campaigns:update", { id: campaign.id });
+    io.to("general").emit("campaign:updated", { id: campaign.id });
+    response.json({ success: true, campaign: { id: campaign.id, active } });
+});
+
+app.delete("/api/campaigns/:id", requireAuth, requireRole("admin"), (request, response, next) => {
+    const campaign = campaigns.find(item => item.id === request.params.id);
+    if (!campaign) {
+        response.status(404).json({ success: false, message: "No se encontró la campaña solicitada." });
+        return;
+    }
+
+    const updatedCampaigns = campaigns.filter(item => item.id !== campaign.id);
+    const updatedStatuses = phoneStatuses.filter(item => item.campaignId !== campaign.id);
+    try {
+        saveCampaignDeletion(updatedCampaigns, updatedStatuses);
+    } catch (error) {
+        next(error);
+        return;
+    }
+    io.to("management").emit("campaigns:update", { id: campaign.id });
+    io.to("general").emit("campaign:updated", { id: campaign.id });
+    response.json({ success: true, message: `La campaña "${campaign.name || campaign.originalName}" fue eliminada.` });
 });
 
 app.get("/api/campaigns/operators", requireAuth, requireRole("supervisor", "admin"), (request, response) => {

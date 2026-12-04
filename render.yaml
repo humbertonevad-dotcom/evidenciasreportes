@@ -18,7 +18,7 @@ services:
       - key: DATA_DIRECTORY
         value: /var/data
       - key: FRONTEND_ORIGINS
-        value: https://humbertonevad-dotcom.github.io,https://evidenciasreportes.onrender.com
+        value: https://humbertonevad-dotcom.github.io
       - key: INITIAL_ADMIN_USERNAME
         value: Admin
       - key: INITIAL_ADMIN_PASSWORD

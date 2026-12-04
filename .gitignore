@@ -14,4 +14,8 @@
 /daily_reports.json.*.tmp
 /notifications.json
 /notifications.json.*.tmp
+/campaigns.json
+/campaigns.json.*.tmp
+/phone_status.json
+/phone_status.json.*.tmp
 /daily_reports_files/

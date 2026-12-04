@@ -52,7 +52,9 @@ Los archivos JSON de usuarios, reportes e incidencias son datos locales y no deb
 |-- notifications.json
 |-- daily_reports.json
 |-- incidencias.json
-`-- historico_permanente.json
+|-- historico_permanente.json
+|-- campaigns.json
+`-- phone_status.json
 ```
 
 Los directorios y archivos de datos se crean al usarse. Los reportes diarios se conservan en `daily_reports.json` y como archivos `.txt` en `daily_reports_files/`; las incidencias se conservan en `incidencias.json`. Los registros de reportes, incidencias y cargas con al menos 24 horas se copian a `historico_permanente.json`, que también se guarda en el directorio de datos persistente y está excluido de Git. El Excel se genera bajo demanda. Los chats y las notificaciones se guardan en sus propios archivos JSON.
@@ -69,3 +71,5 @@ Los directorios y archivos de datos se crean al usarse. Los reportes diarios se 
 - Registro persistente de reclamos por tarifa y convenios de pago, con razón social, CC, municipio, monto y datos de contacto.
 - El Excel consolidado incluye pestañas separadas para reportes, efectivas por zona, pagos expeditos e incidencias.
 - Los operadores solo consultan/descargan sus propios reportes; supervisores y administradores pueden consultar el conjunto.
+- Supervisores y administradores pueden cargar campañas CSV, XLS o XLSX. El servidor agrupa los registros por cédula/RIF o razón social, deduplica teléfonos y activa la carga más reciente.
+- Los operadores consultan la campaña activa y guardan por cliente un estado (Activo/Inactivo) y notas asociadas a su usuario. Las campañas y estados se conservan en `campaigns.json` y `phone_status.json`, excluidos de Git.

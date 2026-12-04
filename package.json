@@ -11,6 +11,7 @@
     "node": ">=18"
   },
   "dependencies": {
+    "@e965/xlsx": "^0.20.3",
     "express": "^4.21.2",
     "fflate": "^0.8.3",
     "multer": "^2.0.1",

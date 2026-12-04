@@ -254,6 +254,8 @@
             operatorStatus: "Activo",
             operatorFilter: "",
             selectedFile: null,
+            campaignFile: null,
+            activeCampaign: null,
             activeCategory: "cobranza",
             activeChat: { type: "general", target: "" },
             privateTarget: "",
@@ -366,6 +368,43 @@
         }
 
         // # AQUI SE CONSTRUYE LA VISTA DEL OPERADOR CON ESTADOS, REPORTES Y CHAT
+        function renderOperatorCampaignContent() {
+            const campaign = appState.activeCampaign;
+            if (!campaign) return '<p class="muted">No hay una campaña telefónica activa.</p>';
+            if (!campaign.clients?.length) return '<p class="muted">La campaña no contiene clientes para mostrar.</p>';
+            return `
+                <div class="data-table-wrap"><table class="data-table">
+                    <thead><tr><th>Cliente</th><th>Cédula / RIF</th><th>Teléfonos</th><th>Estado</th><th>Notas</th><th>Acción</th></tr></thead>
+                    <tbody>${campaign.clients.map(client => `
+                        <tr data-campaign-client="${escapeHtml(client.clientKey)}">
+                            <td>${escapeHtml(client.businessName || "Cliente")}</td>
+                            <td>${escapeHtml(client.document || "—")}</td>
+                            <td>${client.phones.map(phone => escapeHtml(phone)).join("<br>")}</td>
+                            <td><select class="form-control" data-campaign-status aria-label="Estado de ${escapeHtml(client.businessName || "cliente")}">
+                                <option value="Activo" ${client.status === "Activo" ? "selected" : ""}>Activo</option>
+                                <option value="Inactivo" ${client.status === "Inactivo" ? "selected" : ""}>Inactivo</option>
+                            </select></td>
+                            <td><textarea class="form-control" data-campaign-notes maxlength="2000" aria-label="Notas de ${escapeHtml(client.businessName || "cliente")}" placeholder="Notas de gestión">${escapeHtml(client.notes || "")}</textarea></td>
+                            <td><button class="send-btn" type="button" data-action="save-campaign-client" data-key="${escapeHtml(client.clientKey)}">Guardar</button></td>
+                        </tr>
+                    `).join("")}</tbody>
+                </table></div>`;
+        }
+
+        function renderOperatorCampaignPanel() {
+            const campaign = appState.activeCampaign;
+            const uploadedAt = campaign && Date.parse(campaign.uploadedAt);
+            const description = campaign
+                ? `${campaign.originalName} · ${Number.isNaN(uploadedAt) ? "" : new Date(uploadedAt).toLocaleString()}`
+                : "Consulta los clientes y teléfonos de la campaña cargada más recientemente.";
+            return `
+                <section class="card-panel">
+                    <h2 class="card-title">☎️ Campaña de teléfonos</h2>
+                    <p class="muted">${escapeHtml(description)}</p>
+                    <div id="operatorCampaignContent">${renderOperatorCampaignContent()}</div>
+                </section>`;
+        }
+
         function renderOperatorView() {
             const status = appState.operatorStatus;
             const statusPanel = `
@@ -469,7 +508,7 @@
                 </section>`;
             const moduleContent = appState.activeCategory === "plantillas"
                 ? uploadPanel + dailyReportPanel + incidencePanel
-                : statusPanel;
+                : statusPanel + renderOperatorCampaignPanel();
             return `
                 <div class="dashboard-grid">
                     <div class="dashboard-primary">
@@ -478,6 +517,21 @@
                     ${renderChatSidebar()}
                 </div>
             `;
+        }
+
+        function renderCampaignUploadPanel() {
+            return `
+                <section class="card-panel">
+                    <h2 class="card-title">☎️ Cargar campaña telefónica</h2>
+                    <p class="muted">Carga un archivo CSV, XLS o XLSX con cédula/RIF o razón social y columnas de teléfono. La nueva carga pasa a ser la campaña activa.</p>
+                    <div class="form-row" style="align-items:center">
+                        <input id="campaignFileInput" type="file" accept=".csv,.xls,.xlsx" hidden>
+                        <button class="secondary-btn" type="button" data-action="choose-campaign-file">Seleccionar archivo</button>
+                        <button class="send-btn" type="button" data-action="upload-campaign">Cargar campaña</button>
+                        <span class="selected-file" id="campaignFileName">Sin archivo seleccionado</span>
+                    </div>
+                    <p class="muted" id="campaignUploadStatus" aria-live="polite"></p>
+                </section>`;
         }
 
         function renderReportRows() {
@@ -734,6 +788,7 @@
                 <div class="dashboard-grid">
                     <div class="dashboard-primary">
                         ${renderOperatorFilter()}
+                        ${renderCampaignUploadPanel()}
                         <section class="card-panel">
                             <h2 class="card-title">🟢 Monitoreo de operadores</h2>
                             <div class="data-table-wrap"><table class="data-table">
@@ -835,6 +890,7 @@
                 <div class="dashboard-grid">
                     <div class="dashboard-primary">
                         ${renderOperatorFilter()}
+                        ${renderCampaignUploadPanel()}
                         <section class="card-panel">
                             <h2 class="card-title">👑 Centro de monitoreo en tiempo real</h2>
                             <p class="muted" style="margin-bottom:12px">Usuarios autenticados conectados a este servidor.</p>
@@ -1111,6 +1167,64 @@
             } catch (error) {
                 console.error("No se pudieron cargar los reportes diarios:", error);
                 showToast(error.message || "No se pudieron cargar los reportes diarios.");
+            }
+        }
+
+        async function loadActiveCampaign() {
+            if (!appState.userName || appState.currentRole !== "operador") return;
+            const username = appState.userName;
+            try {
+                const response = await apiFetch("/api/campaigns/active");
+                const result = await response.json();
+                if (!response.ok || !result.success ||
+                    (result.campaign && !Array.isArray(result.campaign.clients))) {
+                    throw new Error(result.message || `HTTP ${response.status}`);
+                }
+                if (appState.userName !== username || appState.currentRole !== "operador") return;
+                appState.activeCampaign = result.campaign;
+                const container = document.getElementById("operatorCampaignContent");
+                if (container) container.innerHTML = renderOperatorCampaignContent();
+            } catch (error) {
+                console.error("No se pudo cargar la campaña telefónica:", error);
+                showToast(error.message || "No se pudo cargar la campaña telefónica.");
+            }
+        }
+
+        async function saveCampaignClient(button) {
+            if (appState.currentRole !== "operador" || !button.dataset.key) {
+                showToast("Solo el operador puede guardar el estado del cliente.");
+                return;
+            }
+            const row = button.closest("[data-campaign-client]");
+            const statusField = row?.querySelector("[data-campaign-status]");
+            const notesField = row?.querySelector("[data-campaign-notes]");
+            if (!row || !statusField || !notesField) {
+                showToast("No se encontraron los datos del cliente para guardar.");
+                return;
+            }
+
+            button.disabled = true;
+            try {
+                const response = await apiFetch(`/api/campaigns/active/${encodeURIComponent(button.dataset.key)}`, {
+                    method: "PUT",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ status: statusField.value, notes: notesField.value })
+                });
+                const result = await response.json();
+                if (!response.ok || !result.success || !result.status) {
+                    throw new Error(result.message || `HTTP ${response.status}`);
+                }
+                const client = appState.activeCampaign?.clients.find(item => item.clientKey === button.dataset.key);
+                if (client) {
+                    client.status = result.status.status;
+                    client.notes = result.status.notes;
+                }
+                showToast("Estado y notas del cliente guardados.");
+            } catch (error) {
+                console.error("No se pudo guardar el estado del cliente:", error);
+                showToast(error.message || "No se pudo guardar el estado del cliente.");
+            } finally {
+                button.disabled = false;
             }
         }
 
@@ -1457,6 +1571,68 @@
             }
         }
 
+        function handleCampaignFile(file) {
+            if (!file) return;
+            if (!/\.(csv|xls|xlsx)$/i.test(file.name)) {
+                appState.campaignFile = null;
+                const fileName = document.getElementById("campaignFileName");
+                if (fileName) fileName.textContent = "Sin archivo seleccionado";
+                showToast("El archivo de campaña debe tener formato CSV, XLS o XLSX.");
+                return;
+            }
+            if (file.size > 10 * 1024 * 1024) {
+                appState.campaignFile = null;
+                const fileName = document.getElementById("campaignFileName");
+                if (fileName) fileName.textContent = "Sin archivo seleccionado";
+                showToast("El archivo de campaña no puede superar 10 MB.");
+                return;
+            }
+            appState.campaignFile = file;
+            const fileName = document.getElementById("campaignFileName");
+            const status = document.getElementById("campaignUploadStatus");
+            if (fileName) fileName.textContent = file.name;
+            if (status) status.textContent = "";
+        }
+
+        async function uploadCampaignFile() {
+            if (!canManageRecords()) {
+                showToast("Solo supervisores y administradores pueden cargar campañas.");
+                return;
+            }
+            if (!appState.campaignFile) {
+                showToast("Selecciona un archivo CSV, XLS o XLSX.");
+                return;
+            }
+            const button = document.querySelector("[data-action='upload-campaign']");
+            const status = document.getElementById("campaignUploadStatus");
+            const input = document.getElementById("campaignFileInput");
+            const formData = new FormData();
+            formData.append("campaign", appState.campaignFile);
+            if (button) button.disabled = true;
+            if (status) status.textContent = "Validando y cargando la campaña...";
+            try {
+                const response = await apiFetch("/api/campaigns", { method: "POST", body: formData });
+                const result = await response.json();
+                if (!response.ok || !result.success || !result.campaign) {
+                    throw new Error(result.message || `HTTP ${response.status}`);
+                }
+                const { clientCount, phoneCount, skippedRows } = result.campaign;
+                const skippedMessage = skippedRows ? ` Se omitieron ${skippedRows} filas sin datos válidos.` : "";
+                if (status) status.textContent = `Campaña activa: ${clientCount} clientes y ${phoneCount} teléfonos.${skippedMessage}`;
+                appState.campaignFile = null;
+                if (input) input.value = "";
+                const fileName = document.getElementById("campaignFileName");
+                if (fileName) fileName.textContent = "Sin archivo seleccionado";
+                showToast(`Campaña cargada: ${clientCount} clientes.`);
+            } catch (error) {
+                console.error("No se pudo cargar la campaña:", error);
+                if (status) status.textContent = error.message || "No se pudo cargar la campaña.";
+                showToast(error.message || "No se pudo cargar la campaña.");
+            } finally {
+                if (button) button.disabled = false;
+            }
+        }
+
         function renderNotifications() {
             const list = document.getElementById("notificationList");
             const badge = document.getElementById("notificationBadge");
@@ -1723,6 +1899,8 @@
             appState.currentRole = user.role;
             appState.operatorStatus = "Activo";
             appState.selectedFile = null;
+            appState.campaignFile = null;
+            appState.activeCampaign = null;
             appState.onlineUsers = [];
             appState.reports = [];
             appState.dailyReports = [];
@@ -1751,6 +1929,7 @@
             setRole(null, user.role);
             if (socket && !socket.connected) socket.connect();
             loadReports();
+            if (user.role === "operador") loadActiveCampaign();
             if (canManageRecords()) {
                 loadDailyReports();
                 loadIncidences();
@@ -1928,6 +2107,9 @@
                     else if (action === "delete-uploaded-report") deleteAdminRecord("uploaded-report", actionButton.dataset.id, actionButton);
                     else if (action === "delete-incidence") deleteAdminRecord("incidence", actionButton.dataset.id, actionButton);
                     else if (action === "choose-file") document.getElementById("reportFileInput")?.click();
+                    else if (action === "choose-campaign-file") document.getElementById("campaignFileInput")?.click();
+                    else if (action === "upload-campaign") uploadCampaignFile();
+                    else if (action === "save-campaign-client") saveCampaignClient(actionButton);
                     else if (action === "upload-report") {
                         if (!appState.selectedFile) document.getElementById("reportFileInput")?.click();
                         else openModal("uploadModal");
@@ -1964,6 +2146,9 @@
                     if (category.dataset.category === "historico" && appState.currentRole === "operador") return;
                     appState.activeCategory = category.dataset.category;
                     setRole(null, appState.currentRole);
+                    if (category.dataset.category === "cobranza" && appState.currentRole === "operador") {
+                        loadActiveCampaign();
+                    }
                     return;
                 }
                 const modal = target.closest(".modal-overlay");
@@ -1997,6 +2182,8 @@
             document.addEventListener("change", event => {
                 if (event.target instanceof HTMLInputElement && event.target.id === "reportFileInput") {
                     handleReportFile(event.target.files?.[0]);
+                } else if (event.target instanceof HTMLInputElement && event.target.id === "campaignFileInput") {
+                    handleCampaignFile(event.target.files?.[0]);
                 } else if (event.target instanceof HTMLSelectElement && event.target.id === "operatorFilterSelect") {
                     appState.operatorFilter = event.target.value;
                     refreshReportViews();
@@ -2035,6 +2222,7 @@
                 loadReports();
                 loadDailyReports();
                 loadIncidences();
+                if (appState.currentRole === "operador") loadActiveCampaign();
                 loadNotifications();
                 loadChatHistory();
             });
@@ -2089,6 +2277,9 @@
                 refreshReportViews();
             });
             socket.on("notification:new", addNotification);
+            socket.on("campaign:updated", () => {
+                if (appState.currentRole === "operador") loadActiveCampaign();
+            });
         }
 
         // # AQUI SE INICIA LA APLICACION DESPUES DE CARGAR EL DOCUMENTO

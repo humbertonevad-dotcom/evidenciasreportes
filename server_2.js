@@ -15,6 +15,7 @@ const {
 } = require("crypto");
 const { promisify } = require("util");
 const { Server } = require("socket.io");
+const XLSX = require("@e965/xlsx");
 const { readJsonFile, saveJsonFile } = require("./src/storage/jsonFile");
 const { createDailyReportsWorkbook } = require("./src/reports/dailyWorkbook");
 
@@ -34,6 +35,8 @@ const scryptAsync = promisify(scrypt);
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || "0.0.0.0";
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
+const MAX_CAMPAIGN_ROWS = 100000;
+const MAX_CAMPAIGN_CLIENTS = 50000;
 const MAX_DAILY_REPORT_LENGTH = 12000;
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
@@ -46,11 +49,14 @@ const dailyReportFilesDirectory = path.join(dataDirectory, "daily_reports_files"
 const incidencesFilePath = path.join(dataDirectory, "incidencias.json");
 const permanentHistoryFilePath = path.join(dataDirectory, "historico_permanente.json");
 const notificationsFilePath = path.join(dataDirectory, "notifications.json");
+const campaignsFilePath = path.join(dataDirectory, "campaigns.json");
+const phoneStatusesFilePath = path.join(dataDirectory, "phone_status.json");
 const activeSockets = new Map();
 const sessions = new Map();
 const loginFailures = new Map();
 const allowedRoles = new Set(["operador", "supervisor", "admin"]);
 const allowedStatuses = new Set(["Activo", "En Receso", "Desactivo"]);
+const allowedCampaignStatuses = new Set(["Activo", "Inactivo"]);
 const allowedExtensions = new Set([".csv", ".xls", ".xlsx"]);
 const cookieName = "evidencia_session";
 const dummyPasswordSalt = randomBytes(16).toString("hex");
@@ -164,6 +170,38 @@ let reports = loadReports();
 function saveReports() {
     saveJsonFile(reportsFilePath, reports);
 }
+
+function loadCampaigns() {
+    const savedCampaigns = readJsonFile(campaignsFilePath, []);
+    if (!Array.isArray(savedCampaigns) || savedCampaigns.some(campaign =>
+        !campaign || typeof campaign.id !== "string" ||
+        typeof campaign.originalName !== "string" || typeof campaign.uploadedAt !== "string" ||
+        !Array.isArray(campaign.clients) || campaign.clients.some(client =>
+            !client || typeof client.clientKey !== "string" ||
+            typeof client.businessName !== "string" || typeof client.document !== "string" ||
+            !Array.isArray(client.phones) || client.phones.some(phone => typeof phone !== "string")
+        )
+    )) {
+        throw new Error("campaigns.json tiene un formato inválido. Corrige el archivo antes de iniciar.");
+    }
+    return savedCampaigns;
+}
+
+function loadPhoneStatuses() {
+    const savedStatuses = readJsonFile(phoneStatusesFilePath, []);
+    if (!Array.isArray(savedStatuses) || savedStatuses.some(item =>
+        !item || typeof item.campaignId !== "string" ||
+        typeof item.clientKey !== "string" || typeof item.operator !== "string" ||
+        !allowedCampaignStatuses.has(item.status) || typeof item.notes !== "string" ||
+        typeof item.updatedAt !== "string"
+    )) {
+        throw new Error("phone_status.json tiene un formato inválido. Corrige el archivo antes de iniciar.");
+    }
+    return savedStatuses;
+}
+
+let campaigns = loadCampaigns();
+let phoneStatuses = loadPhoneStatuses();
 
 function loadMessages() {
     const savedMessages = readJsonFile(messagesFilePath, []);
@@ -698,7 +736,7 @@ app.use((request, response, next) => {
         response.setHeader("Access-Control-Allow-Credentials", "true");
         response.setHeader("Vary", "Origin");
         if (request.method === "OPTIONS") {
-            response.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+            response.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
             response.setHeader(
                 "Access-Control-Allow-Headers",
                 request.get("Access-Control-Request-Headers") || "Content-Type"
@@ -1106,6 +1144,116 @@ const upload = multer({
     }
 });
 
+function normalizeCampaignHeader(value) {
+    return String(value || "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLocaleLowerCase("es")
+        .replace(/[^a-z0-9]/g, "");
+}
+
+function parseCampaignUpload(filePath) {
+    const workbook = XLSX.readFile(filePath, {
+        dense: true,
+        cellDates: false,
+        sheetRows: MAX_CAMPAIGN_ROWS + 21
+    });
+    const firstSheetName = workbook.SheetNames[0];
+    if (!firstSheetName) throw new Error("El archivo no contiene hojas con datos.");
+    const rows = XLSX.utils.sheet_to_json(workbook.Sheets[firstSheetName], {
+        header: 1,
+        raw: false,
+        defval: "",
+        blankrows: false
+    });
+    const headerAliases = {
+        document: new Set(["cedularif", "cedula", "rif", "documento", "identificacion"]),
+        businessName: new Set(["razonsocial", "cliente", "empresa", "businessname"]),
+        localPhone: new Set(["telefonolocal", "telefonofijo", "telefonocasa", "phonelocal"]),
+        mobilePhone: new Set(["telefonocelular", "celular", "telefonocel", "mobilephone", "cellphone"])
+    };
+    const headerRowIndex = rows.slice(0, 20).findIndex(row => {
+        const headers = row.map(normalizeCampaignHeader);
+        const hasIdentity = headers.some(header =>
+            headerAliases.document.has(header) || headerAliases.businessName.has(header)
+        );
+        const hasPhone = headers.some(header =>
+            headerAliases.localPhone.has(header) || headerAliases.mobilePhone.has(header)
+        );
+        return hasIdentity && hasPhone;
+    });
+    if (headerRowIndex < 0) {
+        throw new Error("No se encontraron encabezados válidos. Se requieren cédula/RIF o razón social y al menos una columna de teléfono.");
+    }
+
+    const headers = rows[headerRowIndex].map(normalizeCampaignHeader);
+    const findColumn = aliases => headers.findIndex(header => aliases.has(header));
+    const columns = {
+        document: findColumn(headerAliases.document),
+        businessName: findColumn(headerAliases.businessName),
+        localPhone: findColumn(headerAliases.localPhone),
+        mobilePhone: findColumn(headerAliases.mobilePhone)
+    };
+    const groups = new Map();
+    let skippedRows = 0;
+    const readCell = (row, index) => index < 0 ? "" : String(row[index] == null ? "" : row[index]).trim();
+    const phoneColumns = [columns.localPhone, columns.mobilePhone].filter(index => index >= 0);
+
+    for (const row of rows.slice(headerRowIndex + 1, headerRowIndex + 1 + MAX_CAMPAIGN_ROWS)) {
+        const document = readCell(row, columns.document);
+        const businessName = readCell(row, columns.businessName);
+        const identity = document || businessName;
+        const identityKey = identity
+            .normalize("NFD")
+            .replace(/[\u0300-\u036f]/g, "")
+            .toLocaleLowerCase("es")
+            .replace(/[^a-z0-9]/g, "");
+        const phones = phoneColumns.map(index => readCell(row, index)).filter(phone => {
+            const digits = phone.replace(/\D/g, "");
+            return digits.length >= 7 && digits.length <= 20 && /^[+()\d\s.-]+$/.test(phone);
+        });
+        if (!identityKey || !phones.length) {
+            if (row.some(value => String(value || "").trim())) skippedRows += 1;
+            continue;
+        }
+
+        let client = groups.get(identityKey);
+        if (!client) {
+            if (groups.size >= MAX_CAMPAIGN_CLIENTS) {
+                throw new Error(`La campaña supera el máximo de ${MAX_CAMPAIGN_CLIENTS} clientes.`);
+            }
+            client = {
+                clientKey: randomUUID(),
+                document,
+                businessName: businessName || document,
+                phones: [],
+                phoneKeys: new Set()
+            };
+            groups.set(identityKey, client);
+        } else {
+            if (!client.document && document) client.document = document;
+            if (!client.businessName && businessName) client.businessName = businessName;
+        }
+
+        for (const phone of phones) {
+            const phoneKey = phone.replace(/\D/g, "");
+            if (client.phoneKeys.has(phoneKey)) continue;
+            client.phoneKeys.add(phoneKey);
+            client.phones.push(phone);
+        }
+    }
+
+    const clients = [...groups.values()].map(({ phoneKeys, ...client }) => client);
+    if (!clients.length) {
+        throw new Error("No se encontraron clientes con teléfonos válidos en la primera hoja.");
+    }
+    return {
+        clients,
+        phoneCount: clients.reduce((total, client) => total + client.phones.length, 0),
+        skippedRows
+    };
+}
+
 app.get("/api/reports", requireAuth, (request, response) => {
     const visibleReports = request.auth.user.role === "operador"
         ? reports.filter(report => normalizeUsername(report.operator) === normalizeUsername(request.auth.user.username))
@@ -1132,6 +1280,135 @@ app.get("/api/reports/:id/file", requireAuth, requireRole("supervisor", "admin")
         return;
     }
     response.download(filePath, report.originalName);
+});
+
+app.post("/api/campaigns", requireAuth, requireRole("supervisor", "admin"), upload.single("campaign"), (request, response, next) => {
+    if (!request.file) {
+        response.status(400).json({ success: false, message: "Selecciona un archivo CSV, XLS o XLSX para la campaña." });
+        return;
+    }
+
+    let parsedCampaign;
+    try {
+        parsedCampaign = parseCampaignUpload(request.file.path);
+    } catch (error) {
+        safeUnlink(request.file.path);
+        response.status(400).json({ success: false, message: error.message || "No se pudo leer el archivo de campaña." });
+        return;
+    }
+
+    const campaign = {
+        id: randomUUID(),
+        originalName: path.basename(request.file.originalname).slice(0, 180),
+        uploadedBy: request.auth.user.username,
+        uploadedAt: new Date().toISOString(),
+        clientCount: parsedCampaign.clients.length,
+        phoneCount: parsedCampaign.phoneCount,
+        skippedRows: parsedCampaign.skippedRows,
+        clients: parsedCampaign.clients
+    };
+    const previousCampaigns = campaigns;
+    campaigns = [campaign, ...campaigns].slice(0, 20);
+    try {
+        saveJsonFile(campaignsFilePath, campaigns);
+    } catch (error) {
+        campaigns = previousCampaigns;
+        safeUnlink(request.file.path);
+        next(error);
+        return;
+    }
+    safeUnlink(request.file.path);
+    io.to("general").emit("campaign:updated", { id: campaign.id });
+    response.status(201).json({
+        success: true,
+        campaign: {
+            id: campaign.id,
+            originalName: campaign.originalName,
+            uploadedBy: campaign.uploadedBy,
+            uploadedAt: campaign.uploadedAt,
+            clientCount: campaign.clientCount,
+            phoneCount: campaign.phoneCount,
+            skippedRows: campaign.skippedRows
+        }
+    });
+});
+
+app.get("/api/campaigns/active", requireAuth, requireRole("operador"), (request, response) => {
+    const campaign = campaigns[0];
+    if (!campaign) {
+        response.json({ success: true, campaign: null });
+        return;
+    }
+    const operatorKey = normalizeUsername(request.auth.user.username);
+    const clientStatuses = new Map(phoneStatuses
+        .filter(item => item.campaignId === campaign.id &&
+            normalizeUsername(item.operator) === operatorKey)
+        .map(item => [item.clientKey, item]));
+    response.json({
+        success: true,
+        campaign: {
+            id: campaign.id,
+            originalName: campaign.originalName,
+            uploadedAt: campaign.uploadedAt,
+            clients: campaign.clients.map(client => {
+                const saved = clientStatuses.get(client.clientKey);
+                return {
+                    ...client,
+                    status: saved?.status || "Activo",
+                    notes: saved?.notes || ""
+                };
+            })
+        }
+    });
+});
+
+app.put("/api/campaigns/active/:clientKey", requireAuth, requireRole("operador"), (request, response, next) => {
+    const campaign = campaigns[0];
+    if (!campaign) {
+        response.status(404).json({ success: false, message: "No hay una campaña activa." });
+        return;
+    }
+    const client = campaign.clients.find(item => item.clientKey === request.params.clientKey);
+    if (!client) {
+        response.status(404).json({ success: false, message: "El cliente no pertenece a la campaña activa." });
+        return;
+    }
+    let notes;
+    try {
+        if (!allowedCampaignStatuses.has(request.body?.status)) {
+            throw new Error("Selecciona un estado válido: Activo o Inactivo.");
+        }
+        notes = boundedText(request.body?.notes, "Las notas", 2000);
+    } catch (error) {
+        response.status(400).json({ success: false, message: error.message });
+        return;
+    }
+
+    const operatorKey = normalizeUsername(request.auth.user.username);
+    const updatedStatus = {
+        campaignId: campaign.id,
+        clientKey: client.clientKey,
+        operator: request.auth.user.username,
+        status: request.body.status,
+        notes,
+        updatedAt: new Date().toISOString()
+    };
+    const previousStatuses = phoneStatuses;
+    phoneStatuses = [
+        updatedStatus,
+        ...phoneStatuses.filter(item =>
+            !(item.campaignId === campaign.id && item.clientKey === client.clientKey &&
+                normalizeUsername(item.operator) === operatorKey)
+        )
+    ];
+    try {
+        saveJsonFile(phoneStatusesFilePath, phoneStatuses);
+    } catch (error) {
+        phoneStatuses = previousStatuses;
+        next(error);
+        return;
+    }
+    response.json({ success: true, status: updatedStatus });
 });
 
 app.delete("/api/reports/:id", requireAuth, requireRole("supervisor", "admin"), (request, response, next) => {

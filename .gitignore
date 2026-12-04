@@ -5,6 +5,8 @@
 /reports.json.*.tmp
 /incidencias.json
 /incidencias.json.*.tmp
+/historico_permanente.json
+/historico_permanente.json.*.tmp
 /uploads/
 /messages.json
 /messages.json.*.tmp

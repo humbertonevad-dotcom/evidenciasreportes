@@ -51,10 +51,11 @@ Los archivos JSON de usuarios, reportes e incidencias son datos locales y no deb
 |-- messages.json
 |-- notifications.json
 |-- daily_reports.json
-`-- incidencias.json
+|-- incidencias.json
+`-- historico_permanente.json
 ```
 
-Los directorios y archivos de datos se crean al usarse. Los reportes diarios se conservan en `daily_reports.json` y como archivos `.txt` en `daily_reports_files/`; las incidencias se conservan en `incidencias.json`. El Excel se genera bajo demanda. Los chats y las notificaciones se guardan en sus propios archivos JSON. Estos datos locales están excluidos de Git mediante `.gitignore`.
+Los directorios y archivos de datos se crean al usarse. Los reportes diarios se conservan en `daily_reports.json` y como archivos `.txt` en `daily_reports_files/`; las incidencias se conservan en `incidencias.json`. Los registros de reportes, incidencias y cargas con al menos 24 horas se copian a `historico_permanente.json`, que también se guarda en el directorio de datos persistente y está excluido de Git. El Excel se genera bajo demanda. Los chats y las notificaciones se guardan en sus propios archivos JSON.
 
 ## Funciones persistentes
 
@@ -62,7 +63,8 @@ Los directorios y archivos de datos se crean al usarse. Los reportes diarios se 
 - Notificaciones guardadas por usuario, con contador de no leídas y sincronización en tiempo real.
 - Reportes diarios guardados con la identidad de la sesión autenticada, descargables como `.txt` y compilables en Excel.
 - Descarga de cada archivo cargado por operador y descarga consolidada de los reportes diarios en un único `.txt`; cada rol solo puede descargar los registros permitidos.
-- El administrador puede eliminar reportes diarios, archivos cargados e incidencias individualmente. Al eliminar un reporte también se elimina el archivo asociado.
+- Supervisores y administradores pueden eliminar reportes diarios, archivos cargados e incidencias individualmente. Al eliminar un registro ya archivado, su copia y los archivos asociados se conservan en el histórico permanente.
+- El Histórico de Fechas y las descargas de archivos están restringidos a supervisores y administradores; los operadores no pueden abrir el histórico ni descargar esos archivos.
 - Reportes diarios con métricas de llamadas, efectividad por zona, solventes no cargadas, pagos expeditos y total de cobranza; el texto libre anterior sigue siendo compatible.
 - Registro persistente de reclamos por tarifa y convenios de pago, con razón social, CC, municipio, monto y datos de contacto.
 - El Excel consolidado incluye pestañas separadas para reportes, efectivas por zona, pagos expeditos e incidencias.

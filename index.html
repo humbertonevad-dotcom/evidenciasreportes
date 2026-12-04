@@ -261,6 +261,7 @@
             reports: [],
             dailyReports: [],
             incidences: [],
+            permanentHistory: [],
             messages: { general: [] },
             notifications: []
         };
@@ -270,6 +271,10 @@
         const statusClasses = { Activo: "badge-success", "En Receso": "badge-warning", Desactivo: "badge-danger" };
         let socket = null;
         let toastTimer = 0;
+
+        function canManageRecords() {
+            return ["admin", "supervisor"].includes(appState.currentRole);
+        }
 
         // # AQUI SE CODIFICA TEXTO DINAMICO ANTES DE USARLO EN PLANTILLAS HTML
         function escapeHtml(value) {
@@ -408,8 +413,8 @@
                     <textarea class="form-control" id="dailyReportText" maxlength="12000" style="width:100%;min-height:120px;resize:vertical;margin-top:5px" placeholder="Buenas tardes&#10;Observaciones adicionales..."></textarea>
                     <div class="form-row" style="margin-top:10px">
                         <button class="send-btn" type="button" data-action="save-daily-report">📤 Reporte del día</button>
-                        <button class="secondary-btn" type="button" data-action="download-daily-reports">Descargar Excel</button>
-                        <button class="secondary-btn" type="button" data-action="download-daily-reports-txt">Descargar todos los TXT</button>
+                        ${canManageRecords() ? `<button class="secondary-btn" type="button" data-action="download-daily-reports">Descargar Excel</button>
+                        <button class="secondary-btn" type="button" data-action="download-daily-reports-txt">Descargar todos los TXT</button>` : ""}
                     </div>
                     <h3 style="margin-top:18px">Reportes guardados</h3>
                     <div class="data-table-wrap"><table class="data-table">
@@ -462,18 +467,9 @@
                         <span class="selected-file" id="selectedFileName">Sin archivo seleccionado</span>
                     </div>
                 </section>`;
-            const historyPanel = `
-                <section class="card-panel">
-                    <h2 class="card-title">📅 Histórico de fechas — Base de datos por operador</h2>
-                    <p class="muted">Archivos cargados y reportes/números registrados por operador.</p>
-                    <div class="data-table-wrap"><table class="data-table">
-                        <thead><tr><th>Fecha</th><th>Operador</th><th>Tipo / Archivo</th><th>Números / Métricas</th><th>Estado</th><th>Acción</th></tr></thead>
-                        <tbody id="reportsTableBody">${renderReportRows()}</tbody>
-                    </table></div>
-                </section>`;
             const moduleContent = appState.activeCategory === "plantillas"
-                ? dailyReportPanel + incidencePanel
-                : appState.activeCategory === "historico" ? uploadPanel + historyPanel : statusPanel;
+                ? uploadPanel + dailyReportPanel + incidencePanel
+                : statusPanel;
             return `
                 <div class="dashboard-grid">
                     <div class="dashboard-primary">
@@ -491,7 +487,7 @@
                 type: `${report.campaign || "Plantillas Excel"} · ${report.originalName || "Archivo"}`,
                 metrics: formatOperatorNumbers(report),
                 status: report.status || "En revisión",
-                action: `${report.fileName ? `<button class="secondary-btn" type="button" data-action="download-uploaded-report" data-id="${escapeHtml(report.id)}">Descargar</button>` : "No disponible"}`,
+                action: `${canManageRecords() && report.fileName ? `<button class="secondary-btn" type="button" data-action="download-uploaded-report" data-id="${escapeHtml(report.id)}">Descargar</button>` : "No disponible"}${canManageRecords() ? ` <button class="send-btn" style="background:var(--danger)" type="button" data-action="delete-uploaded-report" data-id="${escapeHtml(report.id)}">Eliminar</button>` : ""}`,
                 kind: "uploaded"
             }));
             const dailyReports = filterByOperator(appState.dailyReports).map(report => ({
@@ -500,9 +496,12 @@
                 type: `Reporte diario · ${report.fileName || "Archivo no disponible"}`,
                 metrics: formatDailyReportMetrics(report),
                 status: "Registrado",
-                action: report.fileName
+                action: canManageRecords() && report.fileName
                     ? `<button class="secondary-btn" type="button" data-action="download-daily-report-file" data-id="${escapeHtml(report.id)}">Descargar TXT</button>`
                     : "No disponible",
+                deleteAction: canManageRecords()
+                    ? `<button class="send-btn" style="background:var(--danger);margin-left:6px" type="button" data-action="delete-daily-report" data-id="${escapeHtml(report.id)}">Eliminar</button>`
+                    : "",
                 kind: "daily"
             }));
             const incidences = filterByOperator(appState.incidences).map(incidence => ({
@@ -517,7 +516,9 @@
                     incidence.description || ""
                 ].filter(Boolean).join(" · ") || "Incidencia registrada",
                 status: "Registrado",
-                action: "—",
+                action: canManageRecords()
+                    ? `<button class="send-btn" style="background:var(--danger)" type="button" data-action="delete-incidence" data-id="${escapeHtml(incidence.id)}">Eliminar</button>`
+                    : "—",
                 kind: "incidence"
             }));
             const records = [...uploadedReports, ...dailyReports, ...incidences]
@@ -530,7 +531,7 @@
                     <td>${escapeHtml(record.type)}</td>
                     <td>${escapeHtml(record.metrics)}</td>
                     <td><span class="badge-status ${record.kind !== "uploaded" || record.status === "Aprobado" ? "badge-success" : record.status === "Rechazado" ? "badge-danger" : "badge-warning"}">${escapeHtml(record.status)}</span></td>
-                    <td>${record.action}</td>
+                    <td>${record.action}${record.deleteAction || ""}</td>
                 </tr>
             `).join("");
         }
@@ -587,10 +588,10 @@
                     <td>${escapeHtml(report.date)}</td>
                     <td>${escapeHtml(report.operator)}</td>
                     <td>${escapeHtml(report.fileName || "Archivo no disponible")}</td>
-                    <td>${report.fileName
+                    <td>${canManageRecords() && report.fileName
                         ? `<button class="secondary-btn" type="button" data-action="download-daily-report-file" data-id="${escapeHtml(report.id)}">Descargar TXT</button>`
                         : "No disponible"}
-                        ${appState.currentRole === "admin" ? `<button class="send-btn" style="background:var(--danger);margin-left:6px" type="button" data-action="delete-daily-report" data-id="${escapeHtml(report.id)}">Eliminar</button>` : ""}
+                        ${canManageRecords() ? `<button class="send-btn" style="background:var(--danger);margin-left:6px" type="button" data-action="delete-daily-report" data-id="${escapeHtml(report.id)}">Eliminar</button>` : ""}
                     </td>
                 </tr>
             `).join("");
@@ -610,7 +611,8 @@
             const operators = [...new Set([
                 ...appState.reports,
                 ...appState.dailyReports,
-                ...appState.incidences
+                ...appState.incidences,
+                ...appState.permanentHistory
             ].map(record => record.operator).filter(Boolean))]
                 .sort((first, second) => first.localeCompare(second, "es"));
             return `
@@ -632,7 +634,8 @@
             const operators = [...new Set([
                 ...appState.reports,
                 ...appState.dailyReports,
-                ...appState.incidences
+                ...appState.incidences,
+                ...appState.permanentHistory
             ].map(record => record.operator).filter(Boolean))]
                 .sort((first, second) => first.localeCompare(second, "es"));
             selector.innerHTML = `<option value="">Todos los operadores</option>${operators.map(operator =>
@@ -764,8 +767,8 @@
                                 <tbody id="supervisorReportsBody">${renderSupervisorReportRows()}</tbody>
                             </table></div>
                         </section>
-                        ${renderManagementIncidencesPanel("RECLAMO")}
-                        ${renderManagementIncidencesPanel("CONVENIO")}
+                        ${renderManagementIncidencesPanel("RECLAMO", true)}
+                        ${renderManagementIncidencesPanel("CONVENIO", true)}
                         <section class="card-panel">
                             <h2 class="card-title">✉️ Comunicados de supervisión</h2>
                             <form data-form="supervisor-message">
@@ -794,6 +797,7 @@
                     <td><span class="badge-status ${report.status === "Aprobado" ? "badge-success" : report.status === "Rechazado" ? "badge-danger" : "badge-warning"}" data-report-status>${escapeHtml(report.status || "En revisión")}</span><div class="form-row">
                         <button class="send-btn" style="background:var(--success)" type="button" data-action="review-report" data-id="${escapeHtml(report.id)}" data-status="Aprobado">Aprobar</button>
                         <button class="send-btn" style="background:var(--danger)" type="button" data-action="review-report" data-id="${escapeHtml(report.id)}" data-status="Rechazado">Rechazar</button>
+                        ${canManageRecords() ? `<button class="send-btn" style="background:var(--danger)" type="button" data-action="delete-uploaded-report" data-id="${escapeHtml(report.id)}">Eliminar</button>` : ""}
                     </div></td>
                 </tr>
             `).join("");
@@ -904,21 +908,83 @@
         }
 
         function renderReportHistoryRows() {
-            const reports = filterByOperator(appState.reports);
-            if (!reports.length) return '<tr><td colspan="6">No hay reportes para el operador seleccionado.</td></tr>';
-            return reports.map(report => `
-                <tr>
-                    <td>${escapeHtml(report.reportDate || new Date(report.uploadedAt).toLocaleDateString())}</td>
-                    <td>${escapeHtml(report.operator)}</td>
-                    <td>${escapeHtml(report.originalName)}</td>
-                    <td><span class="badge-status ${report.status === "Aprobado" ? "badge-success" : report.status === "Rechazado" ? "badge-danger" : "badge-warning"}">${escapeHtml(report.status || "En revisión")}</span></td>
-                    <td>${escapeHtml(report.reviewer || "—")}</td>
-                    <td>
-                        ${report.fileName ? `<button class="secondary-btn" type="button" data-action="download-uploaded-report" data-id="${escapeHtml(report.id)}">Descargar</button>` : "Archivo no disponible"}
-                        ${appState.currentRole === "admin" ? `<button class="send-btn" style="background:var(--danger);margin-left:6px" type="button" data-action="delete-uploaded-report" data-id="${escapeHtml(report.id)}">Eliminar</button>` : ""}
-                    </td>
-                </tr>
-            `).join("");
+            const records = new Map();
+            appState.reports.forEach(record =>
+                records.set(`report:${record.id}`, { ...record, kind: "report", active: true })
+            );
+            appState.dailyReports.forEach(record =>
+                records.set(`daily_report:${record.id}`, { ...record, kind: "daily_report", active: true })
+            );
+            appState.incidences.forEach(record =>
+                records.set(`incidence:${record.id}`, { ...record, kind: "incidence", active: true })
+            );
+            appState.permanentHistory.forEach(record => {
+                const key = `${record.kind}:${record.id}`;
+                const activeRecord = records.get(key);
+                records.set(key, { ...activeRecord, ...record, active: Boolean(activeRecord), permanente: true });
+            });
+            const history = filterByOperator([...records.values()])
+                .sort((first, second) => historyRecordDate(second).localeCompare(historyRecordDate(first)));
+            if (!history.length) return '<tr><td colspan="6">No hay registros en el histórico para el operador seleccionado.</td></tr>';
+            return history.map(record => {
+                const date = historyRecordDate(record) || "—";
+                let type;
+                let metrics;
+                let status;
+                let download = "";
+                let deleteAction = "";
+                if (record.kind === "report") {
+                    type = `${record.campaign || "Plantillas Excel"} · ${record.originalName || "Archivo"}`;
+                    metrics = formatOperatorNumbers(record);
+                    status = record.status || "En revisión";
+                    if (record.fileName) {
+                        download = `<button class="secondary-btn" type="button" data-action="download-uploaded-report" data-id="${escapeHtml(record.id)}">Descargar</button>`;
+                    }
+                    if (record.active && canManageRecords()) {
+                        deleteAction = `<button class="send-btn" style="background:var(--danger)" type="button" data-action="delete-uploaded-report" data-id="${escapeHtml(record.id)}">Eliminar</button>`;
+                    }
+                } else if (record.kind === "daily_report") {
+                    type = `Reporte diario · ${record.fileName || "Archivo TXT"}`;
+                    metrics = formatDailyReportMetrics(record);
+                    status = "Registrado";
+                    if (record.fileName) {
+                        download = `<button class="secondary-btn" type="button" data-action="download-daily-report-file" data-id="${escapeHtml(record.id)}">Descargar TXT</button>`;
+                    }
+                    if (record.active && canManageRecords()) {
+                        deleteAction = `<button class="send-btn" style="background:var(--danger)" type="button" data-action="delete-daily-report" data-id="${escapeHtml(record.id)}">Eliminar</button>`;
+                    }
+                } else {
+                    type = record.type === "RECLAMO" ? "Reclamo por tarifa" : "Convenio de pago";
+                    metrics = [
+                        record.razonSocial,
+                        record.amount == null ? "" : `Monto: $${Number(record.amount).toFixed(2)}`,
+                        record.description || ""
+                    ].filter(Boolean).join(" · ") || "Incidencia registrada";
+                    status = "Registrado";
+                    if (record.active && canManageRecords()) {
+                        deleteAction = `<button class="send-btn" style="background:var(--danger)" type="button" data-action="delete-incidence" data-id="${escapeHtml(record.id)}">Eliminar</button>`;
+                    }
+                }
+                const statusText = `${status}${record.permanente ? " · Permanente" : ""}`;
+                const badgeClass = record.kind !== "report" || record.status === "Aprobado"
+                    ? "badge-success"
+                    : record.status === "Rechazado" ? "badge-danger" : "badge-warning";
+                return `
+                    <tr>
+                        <td>${escapeHtml(date)}</td>
+                        <td>${escapeHtml(record.operator)}</td>
+                        <td>${escapeHtml(type)}</td>
+                        <td>${escapeHtml(metrics)}</td>
+                        <td><span class="badge-status ${badgeClass}">${escapeHtml(statusText)}</span></td>
+                        <td>${download}${deleteAction}</td>
+                    </tr>
+                `;
+            }).join("");
+        }
+
+        function historyRecordDate(record) {
+            if (record.kind === "report") return record.reportDate || uploadedReportDate(record);
+            return record.date || "";
         }
 
         function renderReportHistoryView() {
@@ -929,7 +995,7 @@
                             <h2 class="card-title">📅 Histórico de fechas y reportes</h2>
                             ${renderOperatorFilter()}
                             <div class="data-table-wrap"><table class="data-table">
-                                <thead><tr><th>Fecha</th><th>Operador</th><th>Archivo</th><th>Estado</th><th>Revisado por</th><th>Acciones</th></tr></thead>
+                                <thead><tr><th>Fecha</th><th>Operador</th><th>Tipo / Archivo</th><th>Métricas / Datos</th><th>Estado</th><th>Acciones</th></tr></thead>
                                 <tbody id="managementHistoryBody">${renderReportHistoryRows()}</tbody>
                             </table></div>
                         </section>
@@ -1060,6 +1126,24 @@
             } catch (error) {
                 console.error("No se pudieron cargar las incidencias:", error);
                 showToast(error.message || "No se pudieron cargar las incidencias.");
+            }
+        }
+
+        async function loadPermanentHistory() {
+            if (!canManageRecords()) return;
+            try {
+                const response = await apiFetch("/api/history");
+                const result = await response.json();
+                if (!response.ok || !result.success || !Array.isArray(result.records)) {
+                    throw new Error(result.message || `HTTP ${response.status}`);
+                }
+                appState.permanentHistory = result.records;
+                const table = document.getElementById("managementHistoryBody");
+                if (table) table.innerHTML = renderReportHistoryRows();
+                refreshOperatorFilterOptions();
+            } catch (error) {
+                console.error("No se pudo cargar el histórico permanente:", error);
+                showToast(error.message || "No se pudo cargar el histórico permanente.");
             }
         }
 
@@ -1236,8 +1320,8 @@
         }
 
         async function deleteAdminRecord(kind, recordId, button) {
-            if (!recordId || appState.currentRole !== "admin") {
-                showToast("Solo un administrador puede eliminar registros.");
+            if (!recordId || !canManageRecords()) {
+                showToast("Solo un supervisor o administrador puede eliminar registros.");
                 return;
             }
             const config = {
@@ -1279,6 +1363,7 @@
                     throw new Error(result.message || "No se pudo eliminar el registro.");
                 }
                 config.update();
+                await loadPermanentHistory();
                 showToast(result.message || config.success);
             } catch (error) {
                 showToast(error.message || "No se pudo eliminar el registro.");
@@ -1302,8 +1387,10 @@
         function refreshDailyReportViews() {
             const table = document.getElementById("dailyReportsTableBody");
             if (table) table.innerHTML = renderDailyReportRows();
-            const historyTable = document.getElementById("reportsTableBody");
-            if (historyTable) historyTable.innerHTML = renderReportRows();
+            const operatorHistoryTable = document.getElementById("reportsTableBody");
+            if (operatorHistoryTable) operatorHistoryTable.innerHTML = renderReportRows();
+            const managementHistoryTable = document.getElementById("managementHistoryBody");
+            if (managementHistoryTable) managementHistoryTable.innerHTML = renderReportHistoryRows();
             const paymentsTable = document.getElementById("managementPaymentsBody");
             if (paymentsTable) paymentsTable.innerHTML = renderPaymentRows();
             refreshOperatorFilterOptions();
@@ -1312,14 +1399,16 @@
         function refreshIncidenceViews() {
             const operatorTable = document.getElementById("operatorIncidencesTableBody");
             if (operatorTable) operatorTable.innerHTML = renderIncidenceRows();
-            const historyTable = document.getElementById("reportsTableBody");
-            if (historyTable) historyTable.innerHTML = renderReportRows();
+            const operatorHistoryTable = document.getElementById("reportsTableBody");
+            if (operatorHistoryTable) operatorHistoryTable.innerHTML = renderReportRows();
+            const managementHistoryTable = document.getElementById("managementHistoryBody");
+            if (managementHistoryTable) managementHistoryTable.innerHTML = renderReportHistoryRows();
             const managementTable = document.getElementById("managementIncidencesTableBody");
             if (managementTable) managementTable.innerHTML = renderIncidenceRows(true);
             const claimsTable = document.getElementById("managementClaimsTableBody");
-            if (claimsTable) claimsTable.innerHTML = renderManagementIncidenceRows("RECLAMO", appState.currentRole === "admin");
+            if (claimsTable) claimsTable.innerHTML = renderManagementIncidenceRows("RECLAMO", canManageRecords());
             const agreementsTable = document.getElementById("managementAgreementsTableBody");
-            if (agreementsTable) agreementsTable.innerHTML = renderManagementIncidenceRows("CONVENIO", appState.currentRole === "admin");
+            if (agreementsTable) agreementsTable.innerHTML = renderManagementIncidenceRows("CONVENIO", canManageRecords());
             refreshOperatorFilterOptions();
         }
 
@@ -1637,6 +1726,7 @@
             appState.onlineUsers = [];
             appState.reports = [];
             appState.dailyReports = [];
+            appState.permanentHistory = [];
             appState.messages = { general: [] };
             appState.notifications = [];
             appState.activeCategory = "cobranza";
@@ -1645,6 +1735,7 @@
             const overlay = document.getElementById("loginOverlay");
             const header = document.getElementById("portalHeader");
             const navigation = document.getElementById("categoryNav");
+            const historyCategory = navigation?.querySelector("[data-category='historico']");
             const main = document.getElementById("mainLayout");
             const headerName = document.getElementById("userName");
             const loginError = document.getElementById("loginError");
@@ -1653,12 +1744,18 @@
             overlay.hidden = true;
             header.hidden = false;
             navigation.hidden = false;
+            if (historyCategory) historyCategory.hidden = user.role === "operador";
             main.hidden = false;
             headerName.textContent = user.username;
             if (loginError) loginError.textContent = "";
             setRole(null, user.role);
             if (socket && !socket.connected) socket.connect();
             loadReports();
+            if (canManageRecords()) {
+                loadDailyReports();
+                loadIncidences();
+                loadPermanentHistory();
+            }
         }
 
         // # AQUI SE VALIDA EL LOGIN CON LA API Y NO CON UN ROL ELEGIDO EN EL NAVEGADOR
@@ -1726,6 +1823,7 @@
             appState.onlineUsers = [];
             appState.reports = [];
             appState.dailyReports = [];
+            appState.permanentHistory = [];
             appState.messages = { general: [] };
             appState.notifications = [];
             appState.privateTarget = "";
@@ -1863,6 +1961,7 @@
 
                 const category = target.closest("[data-category]");
                 if (category) {
+                    if (category.dataset.category === "historico" && appState.currentRole === "operador") return;
                     appState.activeCategory = category.dataset.category;
                     setRole(null, appState.currentRole);
                     return;

@@ -36,6 +36,7 @@ const HOST = process.env.HOST || "0.0.0.0";
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const MAX_DAILY_REPORT_LENGTH = 12000;
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 const uploadDirectory = path.join(dataDirectory, "uploads");
 const usersFilePath = path.join(dataDirectory, "users.json");
 const reportsFilePath = path.join(dataDirectory, "reports.json");
@@ -43,6 +44,7 @@ const messagesFilePath = path.join(dataDirectory, "messages.json");
 const dailyReportsFilePath = path.join(dataDirectory, "daily_reports.json");
 const dailyReportFilesDirectory = path.join(dataDirectory, "daily_reports_files");
 const incidencesFilePath = path.join(dataDirectory, "incidencias.json");
+const permanentHistoryFilePath = path.join(dataDirectory, "historico_permanente.json");
 const notificationsFilePath = path.join(dataDirectory, "notifications.json");
 const activeSockets = new Map();
 const sessions = new Map();
@@ -239,6 +241,76 @@ let incidences = loadIncidences();
 function saveIncidences(updatedIncidences) {
     saveJsonFile(incidencesFilePath, updatedIncidences);
 }
+
+function loadPermanentHistory() {
+    const savedHistory = readJsonFile(permanentHistoryFilePath, []);
+    if (!Array.isArray(savedHistory) || savedHistory.some(record =>
+        !record || typeof record.id !== "string" ||
+        !["report", "daily_report", "incidence"].includes(record.kind) ||
+        record.permanente !== true || typeof record.promotedAt !== "string"
+    )) {
+        throw new Error("historico_permanente.json tiene un formato inválido. Corrige el archivo antes de iniciar.");
+    }
+    if (!fs.existsSync(permanentHistoryFilePath)) saveJsonFile(permanentHistoryFilePath, savedHistory);
+    return savedHistory;
+}
+
+let permanentHistory = loadPermanentHistory();
+
+function isOlderThanOneDay(record, nowMs = Date.now()) {
+    for (const rawTimestamp of [record.createdAt, record.uploadedAt, record.submittedAt, record.date]) {
+        if (typeof rawTimestamp !== "string") continue;
+        const timestamp = Date.parse(rawTimestamp);
+        if (Number.isFinite(timestamp)) return nowMs - timestamp >= ONE_DAY_MS;
+    }
+    return false;
+}
+
+function permanentHistoryKey(kind, id) {
+    return `${kind}:${id}`;
+}
+
+function syncPermanentHistory(nowMs = Date.now()) {
+    const existing = new Set(permanentHistory.map(record => permanentHistoryKey(record.kind, record.id)));
+    const additions = [];
+    const candidates = [
+        ...reports.map(record => ({ kind: "report", record })),
+        ...dailyReports.map(record => ({ kind: "daily_report", record })),
+        ...incidences.map(record => ({ kind: "incidence", record }))
+    ];
+
+    for (const { kind, record } of candidates) {
+        const key = permanentHistoryKey(kind, record.id);
+        if (existing.has(key) || !isOlderThanOneDay(record, nowMs)) continue;
+        additions.push({
+            ...record,
+            kind,
+            permanente: true,
+            promotedAt: new Date(nowMs).toISOString()
+        });
+        existing.add(key);
+    }
+
+    if (additions.length) {
+        const updatedHistory = [...permanentHistory, ...additions];
+        saveJsonFile(permanentHistoryFilePath, updatedHistory);
+        permanentHistory = updatedHistory;
+    }
+    return permanentHistory;
+}
+
+function isPermanentlyArchived(kind, id) {
+    return permanentHistory.some(record => record.kind === kind && record.id === id);
+}
+
+syncPermanentHistory();
+setInterval(() => {
+    try {
+        syncPermanentHistory();
+    } catch (error) {
+        console.error("No se pudo actualizar el histórico permanente:", error.message);
+    }
+}, 60 * 60 * 1000);
 
 function loadNotifications() {
     const savedNotifications = readJsonFile(notificationsFilePath, []);
@@ -865,6 +937,10 @@ app.get("/api/incidencias", requireAuth, (request, response) => {
     });
 });
 
+app.get("/api/history", requireAuth, requireRole("supervisor", "admin"), (request, response) => {
+    response.json({ success: true, records: syncPermanentHistory() });
+});
+
 app.get("/api/daily-reports", requireAuth, (request, response) => {
     const visibleReports = request.auth.user.role === "operador"
         ? dailyReports.filter(report => normalizeUsername(report.operator) === normalizeUsername(request.auth.user.username))
@@ -872,10 +948,8 @@ app.get("/api/daily-reports", requireAuth, (request, response) => {
     response.json({ success: true, reports: visibleReports });
 });
 
-app.get("/api/daily-reports/all/txt", requireAuth, (request, response) => {
-    const visibleReports = request.auth.user.role === "operador"
-        ? dailyReports.filter(report => normalizeUsername(report.operator) === normalizeUsername(request.auth.user.username))
-        : dailyReports;
+app.get("/api/daily-reports/all/txt", requireAuth, requireRole("supervisor", "admin"), (request, response) => {
+    const visibleReports = dailyReports;
     if (!visibleReports.length) {
         response.status(404).json({ success: false, message: "No hay reportes diarios para descargar." });
         return;
@@ -904,7 +978,8 @@ app.get("/api/daily-reports/all/txt", requireAuth, (request, response) => {
         .send(content);
 });
 
-app.delete("/api/daily-reports/:id", requireAuth, requireRole("admin"), (request, response, next) => {
+app.delete("/api/daily-reports/:id", requireAuth, requireRole("supervisor", "admin"), (request, response, next) => {
+    syncPermanentHistory();
     const report = dailyReports.find(item => item.id === request.params.id);
     if (!report) {
         response.status(404).json({ success: false, message: "No se encontró el reporte solicitado." });
@@ -912,6 +987,7 @@ app.delete("/api/daily-reports/:id", requireAuth, requireRole("admin"), (request
     }
 
     const filePath = path.join(dailyReportFilesDirectory, reportFileName(report));
+    const preserveFile = isPermanentlyArchived("daily_report", report.id);
     let fileContents = null;
     try {
         fileContents = fs.readFileSync(filePath);
@@ -923,7 +999,7 @@ app.delete("/api/daily-reports/:id", requireAuth, requireRole("admin"), (request
     }
 
     try {
-        if (fileContents) fs.unlinkSync(filePath);
+        if (fileContents && !preserveFile) fs.unlinkSync(filePath);
         const updatedReports = dailyReports.filter(item => item.id !== report.id);
         saveDailyReports(updatedReports);
         dailyReports = updatedReports;
@@ -939,15 +1015,22 @@ app.delete("/api/daily-reports/:id", requireAuth, requireRole("admin"), (request
         return;
     }
 
-    response.json({ success: true, message: "El reporte diario y su archivo fueron eliminados." });
+    response.json({
+        success: true,
+        message: preserveFile
+            ? "El reporte diario activo fue eliminado y su copia permanente se conserva."
+            : "El reporte diario y su archivo fueron eliminados."
+    });
 });
 
-app.delete("/api/incidencias/:id", requireAuth, requireRole("admin"), (request, response, next) => {
-    const updatedIncidences = incidences.filter(incidence => incidence.id !== request.params.id);
-    if (updatedIncidences.length === incidences.length) {
+app.delete("/api/incidencias/:id", requireAuth, requireRole("supervisor", "admin"), (request, response, next) => {
+    syncPermanentHistory();
+    const incidence = incidences.find(item => item.id === request.params.id);
+    if (!incidence) {
         response.status(404).json({ success: false, message: "No se encontró la incidencia solicitada." });
         return;
     }
+    const updatedIncidences = incidences.filter(incidence => incidence.id !== request.params.id);
     try {
         saveIncidences(updatedIncidences);
     } catch (error) {
@@ -955,18 +1038,19 @@ app.delete("/api/incidencias/:id", requireAuth, requireRole("admin"), (request, 
         return;
     }
     incidences = updatedIncidences;
-    response.json({ success: true, message: "La incidencia fue eliminada." });
+    response.json({
+        success: true,
+        message: isPermanentlyArchived("incidence", incidence.id)
+            ? "La incidencia activa fue eliminada y su copia permanente se conserva."
+            : "La incidencia fue eliminada."
+    });
 });
 
-app.get("/api/daily-reports/:id/file", requireAuth, (request, response) => {
-    const report = dailyReports.find(item => item.id === request.params.id);
+app.get("/api/daily-reports/:id/file", requireAuth, requireRole("supervisor", "admin"), (request, response) => {
+    const report = dailyReports.find(item => item.id === request.params.id) ||
+        permanentHistory.find(item => item.kind === "daily_report" && item.id === request.params.id);
     if (!report) {
         response.status(404).json({ success: false, message: "No se encontró el reporte solicitado." });
-        return;
-    }
-    if (request.auth.user.role === "operador" &&
-        normalizeUsername(report.operator) !== normalizeUsername(request.auth.user.username)) {
-        response.status(403).json({ success: false, message: "No tienes permiso para descargar este reporte." });
         return;
     }
     const fileName = reportFileName(report);
@@ -979,16 +1063,10 @@ app.get("/api/daily-reports/:id/file", requireAuth, (request, response) => {
 });
 
 // # AQUI SE GENERA EL EXCEL CON LOS REPORTES DIARIOS GUARDADOS
-app.get("/api/daily-reports/excel", requireAuth, async (request, response, next) => {
-    const visibleReports = request.auth.user.role === "operador"
-        ? dailyReports.filter(report => normalizeUsername(report.operator) === normalizeUsername(request.auth.user.username))
-        : dailyReports;
+app.get("/api/daily-reports/excel", requireAuth, requireRole("supervisor", "admin"), async (request, response, next) => {
+    const visibleReports = dailyReports;
     try {
-        const visibleIncidences = request.auth.user.role === "operador"
-            ? incidences.filter(incidence =>
-                normalizeUsername(incidence.operator) === normalizeUsername(request.auth.user.username))
-            : incidences;
-        const excelFile = createDailyReportsWorkbook(visibleReports, visibleIncidences);
+        const excelFile = createDailyReportsWorkbook(visibleReports, incidences);
 
         response
             .status(200)
@@ -1035,15 +1113,11 @@ app.get("/api/reports", requireAuth, (request, response) => {
     response.json({ success: true, reports: visibleReports });
 });
 
-app.get("/api/reports/:id/file", requireAuth, (request, response) => {
-    const report = reports.find(item => item.id === request.params.id);
+app.get("/api/reports/:id/file", requireAuth, requireRole("supervisor", "admin"), (request, response) => {
+    const report = reports.find(item => item.id === request.params.id) ||
+        permanentHistory.find(item => item.kind === "report" && item.id === request.params.id);
     if (!report) {
         response.status(404).json({ success: false, message: "No se encontró el archivo solicitado." });
-        return;
-    }
-    if (request.auth.user.role === "operador" &&
-        normalizeUsername(report.operator) !== normalizeUsername(request.auth.user.username)) {
-        response.status(403).json({ success: false, message: "No tienes permiso para descargar este archivo." });
         return;
     }
     if (typeof report.fileName !== "string" ||
@@ -1060,7 +1134,8 @@ app.get("/api/reports/:id/file", requireAuth, (request, response) => {
     response.download(filePath, report.originalName);
 });
 
-app.delete("/api/reports/:id", requireAuth, requireRole("admin"), (request, response, next) => {
+app.delete("/api/reports/:id", requireAuth, requireRole("supervisor", "admin"), (request, response, next) => {
+    syncPermanentHistory();
     const report = reports.find(item => item.id === request.params.id);
     if (!report) {
         response.status(404).json({ success: false, message: "No se encontró el reporte solicitado." });
@@ -1069,6 +1144,7 @@ app.delete("/api/reports/:id", requireAuth, requireRole("admin"), (request, resp
 
     let fileContents = null;
     let filePath = "";
+    const preserveFile = isPermanentlyArchived("report", report.id);
     if (typeof report.fileName === "string" &&
         path.basename(report.fileName) === report.fileName &&
         /^[a-f\d-]{36}\.(csv|xls|xlsx)$/i.test(report.fileName)) {
@@ -1084,7 +1160,7 @@ app.delete("/api/reports/:id", requireAuth, requireRole("admin"), (request, resp
     }
 
     try {
-        if (fileContents) fs.unlinkSync(filePath);
+        if (fileContents && !preserveFile) fs.unlinkSync(filePath);
         const updatedReports = reports.filter(item => item.id !== report.id);
         saveJsonFile(reportsFilePath, updatedReports);
         reports = updatedReports;
@@ -1101,7 +1177,12 @@ app.delete("/api/reports/:id", requireAuth, requireRole("admin"), (request, resp
     }
 
     io.to("management").emit("report:deleted", { id: report.id });
-    response.json({ success: true, message: "El reporte cargado y su archivo fueron eliminados." });
+    response.json({
+        success: true,
+        message: preserveFile
+            ? "El reporte activo fue eliminado y su copia permanente se conserva."
+            : "El reporte cargado y su archivo fueron eliminados."
+    });
 });
 
 app.post("/api/reports", requireAuth, requireRole("operador"), upload.single("reporte"), (request, response) => {
